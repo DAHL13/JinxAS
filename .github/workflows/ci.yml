@@ -39,7 +39,6 @@ jobs:
           pip-audit -r requirements.txt
 
       - name: Análisis estático de seguridad con Bandit
-        continue-on-error: true
         run: |
           pip install bandit
           bandit -r jinxas -ll

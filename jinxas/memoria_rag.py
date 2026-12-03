@@ -28,6 +28,7 @@ from jinxas import config
 _lock_rag = threading.Lock()
 _lock_construir = threading.Lock()
 _lock_flag = threading.Lock()
+_lock_modelo = threading.Lock()
 _indexando: bool = False
 _reindex_pendiente: bool = False
 
@@ -38,13 +39,15 @@ _modelo_embedding = None
 
 
 def _obtener_modelo():
-    """Carga el modelo de embeddings la primera vez que se necesita (lazy)."""
+    """Carga el modelo de embeddings la primera vez que se necesita (lazy y thread-safe)."""
     global _modelo_embedding
     if _modelo_embedding is None:
-        from sentence_transformers import SentenceTransformer  # import perezoso
-        logging.info("[RAG] Cargando modelo de embeddings '%s'...", config.MODELO_EMBEDDINGS)
-        _modelo_embedding = SentenceTransformer(config.MODELO_EMBEDDINGS)
-        logging.info("[RAG] Modelo de embeddings listo.")
+        with _lock_modelo:
+            if _modelo_embedding is None:
+                from sentence_transformers import SentenceTransformer  # import perezoso
+                logging.info("[RAG] Cargando modelo de embeddings '%s'...", config.MODELO_EMBEDDINGS)
+                _modelo_embedding = SentenceTransformer(config.MODELO_EMBEDDINGS)
+                logging.info("[RAG] Modelo de embeddings listo.")
     return _modelo_embedding
 
 
@@ -101,16 +104,20 @@ def _asegurar_indice() -> None:
     cae a IndexFlatL2 para no romper test_f1_06_asegurar_indice_inicializa_cuando_es_none.
     """
     global _indice
-    if _indice is not None:
-        return
+    with _lock_rag:
+        if _indice is not None or _indexando:
+            return
     import faiss
     raw_dim = _obtener_modelo().get_sentence_embedding_dimension()
     dim = int(raw_dim)
     try:
-        _indice = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
+        nuevo = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
     except Exception:
         # Fallback para mocks de tests que solo implementan IndexFlatL2
-        _indice = faiss.IndexFlatL2(dim)
+        nuevo = faiss.IndexFlatL2(dim)
+    with _lock_rag:
+        if _indice is None and not _indexando:
+            _indice = nuevo
 
 
 # ---------------------------------------------------------------------------
@@ -261,12 +268,12 @@ def construir_indice(panel=None) -> int:
             _reindex_pendiente = True
             logging.info("[RAG] Construcción de índice ya en progreso. Marcando reindexación pendiente.")
             return len(_fragmentos)
+        _reindex_pendiente = False
 
     total_chunks = len(_fragmentos)
     construir_adquirido = True
     try:
         while True:
-            _reindex_pendiente = False
             _indexando = True
             try:
                 modelo = _obtener_modelo()
@@ -573,12 +580,13 @@ def buscar_semantica(consulta: str, top_k: int = 3) -> str:
     Filtra resultados con score >= config.UMBRAL_SIMILITUD_RAG.
     Thread-safe; no bloquea si el índice aún se está construyendo.
     """
-    if _indexando and _indice is None:
-        return "Sigo preparando mis notas, dame un momento."
-
     with _lock_rag:
+        indexando_local = _indexando
         indice_local = _indice
         fragmentos_local = list(_fragmentos)
+
+    if indexando_local and indice_local is None:
+        return "Sigo preparando mis notas, dame un momento."
 
     if indice_local is None or not fragmentos_local:
         return (
@@ -646,7 +654,8 @@ def buscar_en_notas(consulta: str, top_k: int = 3) -> str:
 
 def obtener_cantidad_fragmentos() -> int:
     """Devuelve la cantidad total de fragmentos indexados en memoria."""
-    return len(_fragmentos)
+    with _lock_rag:
+        return len(_fragmentos)
 
 
 # Alias para compatibilidad directa

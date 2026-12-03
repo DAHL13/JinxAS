@@ -27,10 +27,6 @@ def _mensaje_a_dict(mensaje) -> dict:
         resultado["tool_calls"] = tool_calls
     return resultado
 
-class ErrorLLM(Exception):
-    pass
-
-
 def procesar_pensamiento(mensajes: list, modelo: str = MODELO_LLM, usar_tools: bool = True, **kwargs) -> dict:
     """
     Envía una lista de mensajes a Ollama con tool calling nativo
@@ -48,10 +44,10 @@ def procesar_pensamiento(mensajes: list, modelo: str = MODELO_LLM, usar_tools: b
             keep_alive=config.LLM_KEEP_ALIVE,
         )
         if isinstance(response, dict):
-            eval_count = response.get("eval_count", 0)
-            eval_duration = response.get("eval_duration", 0)
-            prompt_eval = response.get("prompt_eval_count", 0)
-            msg = response.get("message", {})
+            eval_count = response.get("eval_count") or 0
+            eval_duration = response.get("eval_duration") or 0
+            prompt_eval = response.get("prompt_eval_count") or 0
+            msg = response.get("message") or {}
         else:
             eval_count = getattr(response, "eval_count", 0) or 0
             eval_duration = getattr(response, "eval_duration", 0) or 0
@@ -109,13 +105,23 @@ def procesar_pensamiento_stream(mensajes: list, modelo: str = MODELO_LLM, usar_t
             stream=True,
         ):
             if isinstance(chunk, dict):
-                ec = chunk.get("eval_count", 0)
-                ed = chunk.get("eval_duration", 0)
-                pec = chunk.get("prompt_eval_count", 0)
+                ec = chunk.get("eval_count") or 0
+                ed = chunk.get("eval_duration") or 0
+                pec = chunk.get("prompt_eval_count") or 0
+                chunk_out = chunk
             else:
                 ec = getattr(chunk, "eval_count", 0) or 0
                 ed = getattr(chunk, "eval_duration", 0) or 0
                 pec = getattr(chunk, "prompt_eval_count", 0) or 0
+                if hasattr(chunk, "model_dump"):
+                    chunk_out = chunk.model_dump()
+                else:
+                    chunk_out = {
+                        "message": _mensaje_a_dict(getattr(chunk, "message", {})),
+                        "eval_count": ec,
+                        "eval_duration": ed,
+                        "prompt_eval_count": pec,
+                    }
             if pec:
                 num_ctx = config.LLM_OPCIONES.get("num_ctx", 4096)
                 if pec >= 0.9 * num_ctx:
@@ -126,14 +132,8 @@ def procesar_pensamiento_stream(mensajes: list, modelo: str = MODELO_LLM, usar_t
                     )
             if ed and ed > 0:
                 tps = round(ec / (ed / 1e9), 1)
-                if isinstance(chunk, dict):
-                    chunk["tok_sec"] = tps
-                else:
-                    try:
-                        setattr(chunk, "tok_sec", tps)
-                    except Exception:
-                        pass
-            yield chunk
+                chunk_out["tok_sec"] = tps
+            yield chunk_out
     except Exception as e:
         logging.error("Ollama falló en stream: %s", e)
         yield {

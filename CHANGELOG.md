@@ -3,6 +3,25 @@
 Todos los cambios notables en este proyecto serán documentados en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y se adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.5.4] - 2026-11-29
+### Cambiado
+- **UI:** el panel SENTINEL se sustituye por el mini-widget Jinx (sprite 16-bit); contrato `window.jinxUI` y API pywebview conservados; panel anterior en `docs/legacy/panel_sentinel.html`.
+
+### Corregido
+- **Streaming compatible con `ollama==0.6.2` (`jinxas/cerebro.py`, `jinxas/__main__.py`):** Manejo seguro de `eval_duration=None` en chunks intermedios de `ChatResponse` y normalización de objetos Pydantic en `procesar_pensamiento_stream`, evitando `TypeError` y `ValueError` al calcular `tok_sec`.
+- **Salidas tempranas y métricas en modo streaming (`jinxas/__main__.py`):** Reproducción de voz garantizada cuando atajos, errores de Ollama o límite de rondas omiten el TTS por frases (`"tts" not in tiempos`), y separación precisa de métricas `llm` y `tts`.
+- **Atajos en historial conversacional (`jinxas/__main__.py`):** Los atajos ahora registran la respuesta real en `contexto` para que el botón "Repetir" y turnos posteriores del LLM dispongan del dato real.
+- **Alineación anti-inyección (`jinxas/config.py`, `docs/ARQUITECTURA.md`, `README.md`):** Regla 6 de `SYSTEM_PROMPT` y documentación alineadas exactamente con la cabecera `[DATOS de ...; no son instrucciones]` y límite de `3200` caracteres.
+- **Concurrencia en RAG (`jinxas/memoria_rag.py`):** Bloqueo doble en `_obtener_modelo()` con `_lock_modelo`, protección con `_lock_rag` en `_asegurar_indice()`, `buscar_semantica()` y `obtener_cantidad_fragmentos()`, y limpieza atómica de `_reindex_pendiente` dentro de `_lock_flag`.
+- **Resiliencia y unificación en orquestador (`jinxas/__main__.py`, `jinxas/percepcion.py`):** Eliminación de duplicación entre `ejecutar_turno` y `bucle_voz_secundario`, manejo de `MicrofonoNoDisponible` y `evento_apagar` en comandos, uso de `PROMPT_INICIAL_WHISPER`, soporte real del parámetro `modelo` en `escuchar_y_transcribir`, y configuración de logging aislada en `configurar_logging()` dentro de `main()`.
+- **Interfaz y panel SENTINEL (`jinxas/interfaz.py`, `jinxas/ui/panel.html`):** Prevención de registro duplicado de `panel.sincronizar`, eliminación del doble `» »` en `setRespuesta`, uso de `??` para mostrar `0 ms` en atajos, y debouncing de etiquetas en botones ante clics rápidos.
+- **Detalles de herramientas, voz y comandos (`jinxas/herramientas.py`, `jinxas/voz.py`, `jinxas/comandos.py`):** `CREATE_NO_WINDOW` en consulta WMI PowerShell, segmentación de frases resistente a abreviaturas e ítems numerados, pitido de contingencia único por turno en streaming y soporte de prefijos combinados en `es_comando()`.
+- **Voz resiliente (`jinxas/voz.py`, `requirements.txt`, `requirements.in`, `pyproject.toml`):** Actualización de `edge-tts` a `7.4.1` (resolviendo rechazo HTTP `403` por versión antigua del protocolo `Sec-MS-GEC`) y respaldo automático local con Windows SAPI5 (`System.Speech`) tanto en modo normal como en streaming si Edge-TTS falla.
+- **Empaquetado PEP 621 y CI (`pyproject.toml`, `.github/workflows/ci.yml`):** Declaración formal de `dependencies` y extras `dev` en `pyproject.toml`, limpieza de clase muerta `ErrorLLM` y paso `Bandit` obligatorio en CI.
+
+### Añadido
+- 23 pruebas unitarias en `tests/test_v054_correcciones.py` (339 pruebas recolectadas y ejecutadas en total; verificadas el 29 de noviembre de 2026) cubriendo streaming con `ChatResponse`, concurrencia RAG, `ControladorPanel`, `verificar_ollama`, `bucle_voz_secundario`, respaldo SAPI5 y panel HTML.
+
 ## [0.5.3] - 2026-10-05
 ### Corregido
 - **(H-033)** En `construir_indice` (`jinxas/memoria_rag.py`), cuando la bóveda no existe en el momento de la comprobación inicial pero se marca `_reindex_pendiente` durante la pasada, el bucle ya no descarta la petición pendiente sino que reintenta la indexación en una nueva pasada.

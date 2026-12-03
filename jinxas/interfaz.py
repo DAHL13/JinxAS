@@ -70,7 +70,7 @@ InterfazAPI = ApiPanel
 
 
 class ControladorPanel:
-    """Controlador del panel SENTINEL.
+    """Controlador del panel Jinx (mini-widget).
 
     Uso:
         panel = ControladorPanel(evento_reinicio, evento_regenerar)
@@ -83,7 +83,9 @@ class ControladorPanel:
         self.evento_reinicio = evento_reinicio
         self.evento_regenerar = evento_regenerar
         self._ventana = None
+        self._ventana_conectada = None
         self._ultimo_paso = 1
+        self._hablando = False
         self._ultima_respuesta = ""
         self._ultima_latencia = 0
         self._ultimos_tiempos: dict = {}
@@ -95,9 +97,15 @@ class ControladorPanel:
     @ventana.setter
     def ventana(self, val):
         self._ventana = val
-        if val is not None and hasattr(val, "events") and hasattr(val.events, "loaded"):
+        if (
+            val is not None
+            and val is not self._ventana_conectada
+            and hasattr(val, "events")
+            and hasattr(val.events, "loaded")
+        ):
             try:
                 val.events.loaded += self.sincronizar
+                self._ventana_conectada = val
             except Exception:
                 pass
 
@@ -106,8 +114,11 @@ class ControladorPanel:
         if not self.ventana:
             return
         try:
+            hablando = self._hablando
             self.enviar_configuracion()
             self.actualizar_estado(self._ultimo_paso)
+            if hablando:
+                self.set_hablando(True)
             if self._ultima_respuesta:
                 self.actualizar_respuesta(self._ultima_respuesta, self._ultima_latencia)
             if self._ultimos_tiempos:
@@ -138,9 +149,9 @@ class ControladorPanel:
         self.ventana = webview.create_window(
             "JinxAS",
             ruta_html,
-            width=1200,
-            height=800,
-            min_size=(1000, 640),
+            width=580,
+            height=900,
+            min_size=(420, 640),
             js_api=api,
         )
         return self.ventana
@@ -156,10 +167,24 @@ class ControladorPanel:
         Paso 2 → Transcripción (hub-2)
         Paso 3 → El Núcleo  (hub-3)
         Paso 4 → Síntesis   (hub-4)
-        Paso 5 → Completado (terminalNode)
+        Paso 5 → Salida generada
         """
         self._ultimo_paso = paso
+        if paso != 4:
+            self._hablando = False
         self._eval(f"if (window.jinxUI) {{ window.jinxUI.setEstado({paso}); }}")
+
+    def set_hablando(self, activo: bool, restaurar: bool = True) -> None:
+        """Activa o desactiva la animación de habla en el panel UI."""
+        self._hablando = bool(activo)
+        if not self.ventana:
+            return
+        activo_js = "true" if self._hablando else "false"
+        restaurar_js = "true" if restaurar else "false"
+        self._eval(
+            f"if (window.jinxUI && window.jinxUI.setHablando) {{ window.jinxUI.setHablando({activo_js}, {restaurar_js}); }} "
+            f"else if (window.jinxUI && {activo_js}) {{ window.jinxUI.setEstado(4); }}"
+        )
 
     def actualizar_respuesta(self, texto: str, latencia: int) -> None:
         """Actualiza el texto de la última respuesta y la latencia en ms."""

@@ -1,4 +1,4 @@
-edge-tts>=6.1.0
+edge-tts>=7.4.0
 faiss-cpu>=1.7.4
 numpy>=1.26.0
 ollama>=0.3.0

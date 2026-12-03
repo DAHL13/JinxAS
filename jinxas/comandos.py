@@ -34,8 +34,12 @@ def es_comando(texto: str, comandos: set[str]) -> bool:
     subcadena (p. ej. "recuérdame cancelar la cita" no dispara COMANDOS_SALIDA).
     """
     normalizado = normalizar(texto)
-    for prefijo in _PREFIJOS:
-        if normalizado.startswith(prefijo):
-            normalizado = normalizado[len(prefijo):]
-            break
+    cambio = True
+    while cambio:
+        cambio = False
+        for prefijo in _PREFIJOS:
+            if normalizado.startswith(prefijo):
+                normalizado = normalizado[len(prefijo):]
+                cambio = True
+                break
     return normalizado in comandos

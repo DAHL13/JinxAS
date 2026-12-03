@@ -25,6 +25,7 @@ _MODELO_CENTINELA = None
 # ── Caché perezosa para STT de comandos (independiente del centinela) ──────────
 _RECONOCEDOR_COMANDOS = None
 _MODELO_WHISPER_COMANDOS = None
+_MODELOS_EXTRA: dict[str, object] = {}
 
 # Reconocedor compartido del centinela (se mantiene para no romper la lógica interna)
 _RECOGNIZER = sr.Recognizer()
@@ -56,15 +57,24 @@ def _obtener_modelo_centinela():
     return _MODELO_CENTINELA
 
 
-def _obtener_modelo_comandos():
+def _obtener_modelo_comandos(nombre_modelo: str | None = None):
     """Carga el modelo Whisper principal para comandos de forma segura con lock."""
     global _MODELO_WHISPER_COMANDOS
-    if _MODELO_WHISPER_COMANDOS is None:
+    objetivo = nombre_modelo or config.MODELO_WHISPER
+    if objetivo == config.MODELO_WHISPER:
+        if _MODELO_WHISPER_COMANDOS is None:
+            with _LOCK_MODELOS:
+                if _MODELO_WHISPER_COMANDOS is None:
+                    logging.info("Cargando modelo Whisper principal (comandos)...")
+                    _MODELO_WHISPER_COMANDOS = whisper.load_model(config.MODELO_WHISPER)
+        return _MODELO_WHISPER_COMANDOS
+
+    if objetivo not in _MODELOS_EXTRA:
         with _LOCK_MODELOS:
-            if _MODELO_WHISPER_COMANDOS is None:
-                logging.info("Cargando modelo Whisper principal (comandos)...")
-                _MODELO_WHISPER_COMANDOS = whisper.load_model(config.MODELO_WHISPER)
-    return _MODELO_WHISPER_COMANDOS
+            if objetivo not in _MODELOS_EXTRA:
+                logging.info("Cargando modelo Whisper (%s)...", objetivo)
+                _MODELOS_EXTRA[objetivo] = whisper.load_model(objetivo)
+    return _MODELOS_EXTRA[objetivo]
 
 
 def precargar_modelos() -> None:
@@ -275,7 +285,12 @@ def escuchar_y_transcribir(
         return None
 
     r = _obtener_reconocedor_comandos()
-    modelo_whisper = _obtener_modelo_comandos()
+    if modelo is not None and not isinstance(modelo, str):
+        modelo_whisper = modelo
+        nombre_modelo_ui = config.MODELO_WHISPER
+    else:
+        nombre_modelo_ui = modelo or config.MODELO_WHISPER
+        modelo_whisper = _obtener_modelo_comandos(nombre_modelo_ui)
 
     # ── Captura de audio ──────────────────────────────────────────────────────
     try:
@@ -283,7 +298,7 @@ def escuchar_y_transcribir(
             logging.info("Escuchando comando... (máximo %s s)", phrase_time_limit)
             if panel:
                 panel.actualizar_satelite(2, 1, "Micrófono", f"Escuchando ({phrase_time_limit}s)...")
-                panel.actualizar_satelite(2, 2, "Modelo Whisper", f"{config.MODELO_WHISPER} (en caché)")
+                panel.actualizar_satelite(2, 2, "Modelo Whisper", f"{nombre_modelo_ui} (en caché)")
             try:
                 audio = r.listen(
                     fuente,

@@ -78,6 +78,7 @@ def obtener_temperatura() -> str:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode == 0 and result.stdout.strip():
                 temp_c = result.stdout.strip().splitlines()[0]

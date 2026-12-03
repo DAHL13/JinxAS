@@ -7,7 +7,7 @@ certifi==2026.7.22
 cffi==2.1.1
 charset-normalizer==3.5.1
 colorama==0.4.6
-edge-tts==7.2.8
+edge-tts==7.4.1
 filelock==3.32.3
 flatbuffers==25.12.19
 frozenlist==1.8.0
