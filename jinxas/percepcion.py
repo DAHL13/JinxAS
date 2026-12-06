@@ -1,26 +1,23 @@
 import logging
 import re
+import threading
+import time
 import numpy as np
 import speech_recognition as sr
 import whisper
 from thefuzz import fuzz
 from jinxas import config
-from jinxas.config import (
-    MODELO_WHISPER,
-    PALABRA_ACTIVACION,
-    PHRASE_TIME_LIMIT,
-    TIEMPO_MAXIMO_ESCUCHA,
-)
+from jinxas.config import PALABRA_ACTIVACION
 from jinxas.comandos import normalizar
 
 
 class MicrofonoNoDisponible(RuntimeError):
     """Se lanza cuando el hardware de micrófono no es accesible (OSError de PyAudio)."""
 
-import threading
-
 _LOCK_MODELOS = threading.Lock()
 _MODELO_CENTINELA = None
+_CALIBRACIONES_RECONOCEDOR: dict[int, float] = {}
+INTERVALO_CALIBRACION_SEG = 300.0
 
 # ── Caché perezosa para STT de comandos (independiente del centinela) ──────────
 _RECONOCEDOR_COMANDOS = None
@@ -123,17 +120,23 @@ def filtrar_transcripcion(res: dict) -> str | None:
 
     return texto
 
+def _tokens_wakeword(texto: str) -> list[str]:
+    """Limpia puntuación y devuelve tokens en minúsculas de 3 o más caracteres."""
+    limpio = re.sub(r"[^\w\s]", "", (texto or "").lower())
+    return [p for p in limpio.split() if len(p) >= 3]
+
+
 def coincide_wakeword(texto: str, variantes: list, umbral: int | None = None) -> bool:
     # Compara cada palabra de 3 o más letras del texto transcrito contra las variantes aceptadas
     if umbral is None:
         umbral = getattr(config, "UMBRAL_WAKEWORD", 90)
-    palabras = [p.lower() for p in texto.split() if len(p.strip()) >= 3]
+    palabras = _tokens_wakeword(texto)
     return any(fuzz.ratio(p, v.lower()) >= umbral for p in palabras for v in variantes)
 
 
 def mejor_similitud_wakeword(texto: str, variantes: list) -> tuple[str, float]:
     """Devuelve (palabra, similitud) de la palabra de >=3 letras más parecida a una variante."""
-    palabras = [p.lower() for p in texto.split() if len(p.strip()) >= 3]
+    palabras = _tokens_wakeword(texto)
     if not palabras or not variantes:
         return ("", 0.0)
     mejor_palabra = ""
@@ -145,6 +148,49 @@ def mejor_similitud_wakeword(texto: str, variantes: list) -> tuple[str, float]:
                 mejor_score = score
                 mejor_palabra = p
     return (mejor_palabra, mejor_score)
+
+def _asegurar_calibracion(recognizer, source, panel) -> None:
+    """Calibra el ruido ambiental solo al inicio o tras INTERVALO_CALIBRACION_SEG."""
+    ahora = time.monotonic()
+    ultima_cal = _CALIBRACIONES_RECONOCEDOR.get(id(recognizer), 0.0)
+    if ultima_cal == 0.0 or (ahora - ultima_cal) >= INTERVALO_CALIBRACION_SEG:
+        logging.info("Calibrando ruido ambiental para modo centinela...")
+        if panel:
+            panel.actualizar_satelite(1, 1, "Centinela", "Calibrando ruido...")
+        recognizer.adjust_for_ambient_noise(source, duration=1)
+        _CALIBRACIONES_RECONOCEDOR[id(recognizer)] = time.monotonic()
+        umbral = getattr(recognizer, "energy_threshold", None)
+        if isinstance(umbral, (int, float)) and umbral > 0:
+            _obtener_reconocedor_comandos().energy_threshold = float(umbral)
+
+
+def _evaluar_rafaga_centinela(audio, modelo_centinela, variantes: list, panel) -> bool:
+    """Transcribe una ráfaga de audio del centinela y verifica si coincide con el wake word."""
+    raw_data = audio.get_raw_data(convert_rate=16000, convert_width=2)
+    if not raw_data:
+        return False
+    audio_np = np.frombuffer(raw_data, dtype=np.int16).astype(np.float32) / 32768.0
+    if audio_np.size == 0:
+        return False
+
+    resultado = modelo_centinela.transcribe(audio_np, language="en", fp16=False)
+    texto_detectado = resultado.get("text", "").strip()
+    if not texto_detectado:
+        return False
+
+    texto_limpio = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", texto_detectado.lower())).strip()
+    if coincide_wakeword(texto_limpio, variantes):
+        logging.info("¡Palabra de activación detectada con éxito!")
+        logging.debug("Palabra de activación detectada: '%s'", texto_detectado)
+        if panel:
+            panel.actualizar_satelite(1, 1, "Micrófono", "Detectado: ¡Jinx!")
+        return True
+
+    palabra_casi, score_casi = mejor_similitud_wakeword(texto_limpio, variantes)
+    if score_casi >= 70:
+        logging.debug("Casi-coincidencia wake word: '%s' -> %.1f", palabra_casi, score_casi)
+    return False
+
 
 def esperar_palabra_activacion(
     palabra_clave: str = PALABRA_ACTIVACION,
@@ -163,7 +209,6 @@ def esperar_palabra_activacion(
         return any(e is not None and e.is_set() for e in eventos_interrupcion)
 
     modelo_centinela = _obtener_modelo_centinela()
-
     recognizer = _RECOGNIZER
 
     variantes = list(config.VARIANTES_WAKEWORD)
@@ -174,65 +219,26 @@ def esperar_palabra_activacion(
 
     try:
         with sr.Microphone() as source:
-            logging.info("Calibrando ruido ambiental para modo centinela...")
-            if panel: panel.actualizar_satelite(1, 1, "Centinela", "Calibrando ruido...")
-            recognizer.adjust_for_ambient_noise(source, duration=1)
+            _asegurar_calibracion(recognizer, source, panel)
             logging.info("Centinela activo. Esperando palabra de activación...")
             if panel:
                 panel.actualizar_satelite(1, 1, "Centinela Activo", "Esperando 'Jinx'...")
-                panel.actualizar_satelite(1, 2, "Umbral Energía", f"{recognizer.energy_threshold:.2f} SNR")
+                umbral_ui = getattr(recognizer, "energy_threshold", 300)
+                if isinstance(umbral_ui, (int, float)):
+                    panel.actualizar_satelite(1, 2, "Umbral Energía", f"{umbral_ui:.2f} SNR")
 
             while not _interrumpido():
                 try:
-                    # Captura ráfagas cortas con VAD nativo para esperar en silencio sin saturar CPU
                     audio = recognizer.listen(source, timeout=1, phrase_time_limit=3)
                 except sr.WaitTimeoutError:
                     continue
-
                 if _interrumpido():
                     return False
-
                 try:
-                    # Convertir el audio capturado a numpy float32 a 16kHz en memoria
-                    raw_data = audio.get_raw_data(convert_rate=16000, convert_width=2)
-                    if not raw_data:
-                        continue
-
-                    audio_np = np.frombuffer(raw_data, dtype=np.int16).astype(np.float32) / 32768.0
-                    if audio_np.size == 0:
-                        continue
-
-                    # Transcribir ráfaga con el modelo centinela
-                    resultado = modelo_centinela.transcribe(
-                        audio_np,
-                        language="en",
-                        fp16=False,
-                    )
-                    texto_detectado = resultado.get("text", "").strip()
-                    if not texto_detectado:
-                        continue
-
-                    # Convertir a minúsculas y eliminar signos de puntuación
-                    texto_limpio = texto_detectado.lower()
-                    texto_limpio = re.sub(r"[^\w\s]", "", texto_limpio)
-                    texto_limpio = re.sub(r"\s+", " ", texto_limpio).strip()
-
-                    # Verificar si coincide con el wake word usando fuzzy matching
-                    coincidencia = coincide_wakeword(texto_limpio, variantes)
-
-                    if coincidencia:
-                        logging.info("¡Palabra de activación detectada con éxito!")
-                        logging.debug("Palabra de activación detectada: '%s'", texto_detectado)
-                        if panel: panel.actualizar_satelite(1, 1, "Micrófono", "Detectado: ¡Jinx!")
+                    if _evaluar_rafaga_centinela(audio, modelo_centinela, variantes, panel):
                         return True
-                    else:
-                        palabra_casi, score_casi = mejor_similitud_wakeword(texto_limpio, variantes)
-                        if score_casi >= 70:
-                            logging.debug("Casi-coincidencia wake word: '%s' -> %.1f", palabra_casi, score_casi)
-
                 except Exception as e:
                     logging.debug("Ráfaga de audio no procesada o descartada: %s", e)
-                    continue
 
             return False
 
@@ -240,7 +246,6 @@ def esperar_palabra_activacion(
         logging.info("Espera de palabra de activación interrumpida.")
         return False
     except OSError as e:
-        # Propagamos el error de hardware para que main.py aplique el backoff
         raise MicrofonoNoDisponible(str(e)) from e
     except Exception as e:
         logging.error("Error inesperado en centinela de activación: %s", e)
@@ -266,9 +271,9 @@ def limpiar_texto_transcrito(texto: str) -> str:
     return texto.strip()
 
 def escuchar_y_transcribir(
-    modelo: str = MODELO_WHISPER,
-    tiempo_maximo: int = TIEMPO_MAXIMO_ESCUCHA,
-    phrase_time_limit: int = PHRASE_TIME_LIMIT,
+    modelo: str | None = None,
+    tiempo_maximo: int | None = None,
+    phrase_time_limit: int | None = None,
     initial_prompt: str = "",
     evento_apagar=None,
     panel=None,
@@ -283,6 +288,9 @@ def escuchar_y_transcribir(
     """
     if evento_apagar and evento_apagar.is_set():
         return None
+
+    tiempo_maximo = config.TIEMPO_MAXIMO_ESCUCHA if tiempo_maximo is None else tiempo_maximo
+    phrase_time_limit = config.PHRASE_TIME_LIMIT if phrase_time_limit is None else phrase_time_limit
 
     r = _obtener_reconocedor_comandos()
     if modelo is not None and not isinstance(modelo, str):

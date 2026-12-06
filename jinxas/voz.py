@@ -1,20 +1,33 @@
 import asyncio
+import contextlib
+import hashlib
 import logging
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import edge_tts
+from jinxas import config
 from jinxas.config import VOZ_TTS
 
+_ASYNCIO_RUN_ORIGINAL = asyncio.run
 _LOCK_AUDIO = threading.RLock()
 _LOCK_HOOK_HABLA = threading.Lock()
 _ON_HABLA_INICIO = None
 _ON_HABLA_FIN = None
+_EVENTO_DETENER_GLOBAL: threading.Event | None = None
+
+_FRASES_CACHEABLES = {
+    "dime",
+    "memoria reiniciada.",
+    "hasta luego.",
+    "memoria borrada. ¿de qué hablamos ahora?",
+}
 
 
 def establecer_callbacks_habla(on_inicio=None, on_fin=None) -> None:
@@ -23,6 +36,44 @@ def establecer_callbacks_habla(on_inicio=None, on_fin=None) -> None:
     with _LOCK_HOOK_HABLA:
         _ON_HABLA_INICIO = on_inicio
         _ON_HABLA_FIN = on_fin
+
+
+def establecer_evento_detener(evento: threading.Event | None) -> None:
+    """Registra un evento global para interrumpir la reproducción de audio inmediatamente."""
+    global _EVENTO_DETENER_GLOBAL
+    with _LOCK_HOOK_HABLA:
+        _EVENTO_DETENER_GLOBAL = evento
+
+
+def _esta_detenido(evento_detener: threading.Event | None) -> bool:
+    if evento_detener is not None and evento_detener.is_set():
+        return True
+    with _LOCK_HOOK_HABLA:
+        ev = _EVENTO_DETENER_GLOBAL
+    return bool(ev is not None and ev.is_set())
+
+
+def cerrar_audio() -> None:
+    """Detiene y libera pygame.mixer de forma segura al cerrar la aplicación."""
+    with _LOCK_AUDIO:
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                pygame.mixer.music.unload()
+                pygame.mixer.quit()
+        except Exception as exc:
+            logging.debug("No se pudo cerrar pygame.mixer limpiamente: %s", exc)
+
+
+def _ruta_cache_frase(texto: str, voz: str) -> str | None:
+    """Devuelve la ruta de caché persistente si el texto es una frase fija cacheable."""
+    if texto.strip().lower() not in _FRASES_CACHEABLES:
+        return None
+    base_cache = getattr(config, "RUTA_CACHE", "")
+    if not base_cache:
+        return None
+    clave = hashlib.sha1(f"{voz}|{texto}".encode(), usedforsecurity=False).hexdigest()[:16]
+    return os.path.join(base_cache, "tts_frases", f"{clave}.mp3")
 
 
 def _disparar_callback_habla(es_inicio: bool) -> None:
@@ -34,15 +85,17 @@ def _disparar_callback_habla(es_inicio: bool) -> None:
         except Exception as exc:
             logging.debug("Callback de habla falló: %s", exc)
 
+_MD_LINK = re.compile(r"\[([^\]]+)\]\(https?://[^)\s]+\)")
 _URL = re.compile(r"https?://\S+")
-_EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+_EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]")
 _MD = re.compile(r"[*_`#>]+")
 
 
 def limpiar_para_tts(texto: str) -> str:
-    """Elimina URLs, emojis y markdown para asegurar una pronunciación limpia en TTS."""
+    """Elimina URLs, enlaces Markdown, emojis y marcas para una pronunciación limpia en TTS."""
     if not texto:
         return ""
+    texto = _MD_LINK.sub(r"\1", texto)
     texto = _URL.sub("", texto)
     texto = _EMOJI.sub("", texto)
     texto = _MD.sub("", texto)
@@ -50,7 +103,7 @@ def limpiar_para_tts(texto: str) -> str:
 
 
 os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
-import pygame
+import pygame  # noqa: E402
 
 async def _generar_audio_edge(texto: str, voz: str, archivo: str):
     comunicador = edge_tts.Communicate(texto, voz)
@@ -81,6 +134,7 @@ def _generar_audio_sapi_windows(texto: str, archivo_wav: str) -> bool:
             capture_output=True,
             text=True,
             timeout=12,
+            check=False,
             env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -90,89 +144,158 @@ def _generar_audio_sapi_windows(texto: str, archivo_wav: str) -> bool:
         return False
 
 
-def reproducir_voz(texto: str, voz: str = VOZ_TTS, on_start: callable = None):
+def _crear_archivo_temporal(sufijo: str) -> str:
+    """Crea un archivo temporal único de forma exclusiva y devuelve su ruta."""
+    with tempfile.NamedTemporaryFile(suffix=sufijo, delete=False) as tmp:
+        return tmp.name
+
+
+def _eliminar_archivos_seguros(*rutas: str | None) -> None:
+    """Elimina archivos temporales si existen sin propagar excepciones."""
+    for ruta in rutas:
+        if ruta and os.path.exists(ruta):
+            try:
+                os.remove(ruta)
+            except Exception as exc:
+                logging.debug("No se pudo eliminar el archivo TTS temporal '%s': %s", ruta, exc)
+
+
+def _emitir_beep_windows() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import winsound
+        winsound.MessageBeep()
+    except Exception as exc:
+        logging.debug("No se pudo emitir beep de respaldo: %s", exc)
+
+
+def _guardar_en_cache_tts(origen: str, ruta_cache: str) -> None:
+    if not (os.path.isfile(origen) and os.path.getsize(origen) > 0):
+        return
+    try:
+        os.makedirs(os.path.dirname(ruta_cache), exist_ok=True)
+        tmp_cache = ruta_cache + ".tmp"
+        shutil.copyfile(origen, tmp_cache)
+        os.replace(tmp_cache, ruta_cache)
+    except Exception as exc:
+        logging.debug("No se pudo guardar clip TTS en caché: %s", exc)
+
+
+def _sintetizar_audio(
+    texto: str,
+    voz: str,
+    runner=None,
+    evento_detener: threading.Event | None = None,
+    etiqueta_log: str = "",
+) -> str | None:
+    """Sintetiza texto con Edge-TTS (2 intentos) y respaldo SAPI5; devuelve ruta temporal o None."""
+    ruta_mp3 = _crear_archivo_temporal(".mp3")
+    for intento in range(2):
+        if _esta_detenido(evento_detener):
+            _eliminar_archivos_seguros(ruta_mp3)
+            return None
+        try:
+            coro = asyncio.wait_for(_generar_audio_edge(texto, voz, ruta_mp3), timeout=8)
+            if runner is not None:
+                runner.run(coro)
+            else:
+                asyncio.run(coro)
+            return ruta_mp3
+        except Exception as e:
+            logging.warning("%sTTS intento %d falló: %s", etiqueta_log, intento + 1, e)
+
+    if _esta_detenido(evento_detener):
+        _eliminar_archivos_seguros(ruta_mp3)
+        return None
+
+    ruta_wav = _crear_archivo_temporal(".wav")
+    if _generar_audio_sapi_windows(texto, ruta_wav):
+        logging.info("%sUsando voz local de respaldo (Windows SAPI5).", etiqueta_log)
+        _eliminar_archivos_seguros(ruta_mp3)
+        return ruta_wav
+
+    _eliminar_archivos_seguros(ruta_mp3, ruta_wav)
+    return None
+
+
+def _reproducir_clip(
+    ruta: str,
+    on_start: callable = None,
+    evento_detener: threading.Event | None = None,
+    notificar_habla: bool = True,
+) -> bool:
+    """Reproduce un archivo de audio bajo _LOCK_AUDIO. Devuelve True si se interrumpió."""
+    interrumpido = False
+    with _LOCK_AUDIO:
+        if _esta_detenido(evento_detener):
+            return True
+        if not pygame.mixer.get_init():
+            pygame.mixer.init()
+        pygame.mixer.music.load(ruta)
+        if callable(on_start):
+            on_start()
+        if notificar_habla:
+            _disparar_callback_habla(True)
+        try:
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                if _esta_detenido(evento_detener):
+                    pygame.mixer.music.stop()
+                    interrumpido = True
+                    break
+                time.sleep(0.05)
+            pygame.mixer.music.unload()
+        finally:
+            try:
+                pygame.mixer.music.unload()
+            except Exception as exc:
+                logging.debug("Error al descargar pista de audio: %s", exc)
+            if notificar_habla:
+                _disparar_callback_habla(False)
+    return interrumpido
+
+
+def reproducir_voz(
+    texto: str,
+    voz: str | None = None,
+    on_start: callable = None,
+    evento_detener: threading.Event | None = None,
+):
     """
     Genera audio a partir de texto usando edge-tts (con respaldo local Windows SAPI5)
-    y lo reproduce con pygame.mixer de forma bloqueante.
-    Usa un archivo temporal dinámico por invocación para evitar colisiones y limpiar el sistema correctamente.
-
-    Parámetros
-    ----------
-    texto : str
-        Texto a sintetizar y reproducir.
-    voz : str
-        Voz de edge-tts a usar (por defecto la de config.VOZ_TTS).
-    on_start : callable, opcional
-        Callback invocado justo antes de que pygame inicie la reproducción.
-        Úsalo para registrar el timestamp de primer audio (TTFA).
+    y lo reproduce con pygame.mixer de forma bloqueante e interrumpible.
+    Usa caché persistente para frases cortas fijas del sistema (p. ej. "Dime").
     """
     texto = limpiar_para_tts(texto)
-    if not texto:
+    if not texto or _esta_detenido(evento_detener):
         return
 
-    # Crear un archivo temporal único para esta reproducción
-    tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
-    archivo_temporal = tmp.name
-    tmp.close()  # Cerrar antes de que edge-tts escriba en él
-    archivo_wav = archivo_temporal[:-4] + ".wav"
-    archivo_reproducir = archivo_temporal
+    voz_activa = voz or getattr(config, "VOZ_TTS", VOZ_TTS)
+    ruta_cache = _ruta_cache_frase(texto, voz_activa)
+    desde_cache = bool(ruta_cache and os.path.isfile(ruta_cache) and os.path.getsize(ruta_cache) > 0)
+    archivo_generado = None
 
     try:
-        # Generar archivo de audio con edge-tts con reintentos y timeout de red
-        for intento in range(2):
-            try:
-                asyncio.run(asyncio.wait_for(_generar_audio_edge(texto, voz, archivo_temporal), timeout=8))
-                break
-            except Exception as e:
-                logging.warning("TTS intento %d falló: %s", intento + 1, e)
+        if desde_cache:
+            archivo_reproducir = ruta_cache
         else:
-            if _generar_audio_sapi_windows(texto, archivo_wav):
-                logging.info("Usando voz local de respaldo (Windows SAPI5).")
-                archivo_reproducir = archivo_wav
-            else:
-                if sys.platform == "win32":
-                    import winsound
-                    winsound.MessageBeep()
+            archivo_generado = _sintetizar_audio(texto, voz_activa, evento_detener=evento_detener)
+            if not archivo_generado:
+                if not _esta_detenido(evento_detener):
+                    _emitir_beep_windows()
                 return
+            if ruta_cache and archivo_generado.endswith(".mp3"):
+                _guardar_en_cache_tts(archivo_generado, ruta_cache)
+            archivo_reproducir = archivo_generado
 
-        with _LOCK_AUDIO:
-            # Inicializar mixer si no está activo
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-
-            # Cargar y reproducir el archivo de audio
-            pygame.mixer.music.load(archivo_reproducir)
-            # Invocar el callback de inicio justo antes del primer sample de audio
-            if callable(on_start):
-                on_start()
-            _disparar_callback_habla(True)
-            try:
-                pygame.mixer.music.play()
-
-                # Bucle de espera activo que bloquea el hilo hasta terminar la reproducción
-                while pygame.mixer.music.get_busy():
-                    time.sleep(0.1)
-
-                # Descargar y liberar el archivo de audio
-                pygame.mixer.music.unload()
-            finally:
-                _disparar_callback_habla(False)
-
+        _reproducir_clip(archivo_reproducir, on_start=on_start, evento_detener=evento_detener, notificar_habla=True)
     except Exception as e:
         logging.error("Error en módulo de voz TTS: %s", e)
     finally:
-        with _LOCK_AUDIO:
-            try:
-                pygame.mixer.music.unload()
-            except Exception:
-                pass
-        # Eliminar archivos temporales dinámicos del sistema
-        for ruta_tmp in (archivo_temporal, archivo_wav):
-            if os.path.exists(ruta_tmp):
-                try:
-                    os.remove(ruta_tmp)
-                except Exception as e:
-                    logging.error("No se pudo eliminar el archivo TTS temporal: %s", e)
+        with _LOCK_AUDIO, contextlib.suppress(Exception):
+            pygame.mixer.music.unload()
+        _eliminar_archivos_seguros(archivo_generado)
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +305,7 @@ def reproducir_voz(texto: str, voz: str = VOZ_TTS, on_start: callable = None):
 # Detecta el final de una frase: cualquier contenido terminado en . ! ? … seguido de espacio
 FIN_DE_FRASE = re.compile(r"(.+?[.!?…])\s")
 _PATRON_FIN_SIGNO = re.compile(r"[.!?…]\s")
-_PATRON_ITEM_LISTA = re.compile(r"^\d+\.$")
+_PATRON_ITEM_LISTA = re.compile(r"(?:^|\n)\s*\d+\.$")
 _ABREVIATURAS_NO_CORTE = {
     "dr.", "dra.", "sr.", "sra.", "srta.", "prof.", "ing.", "lic.",
     "etc.", "ej.", "p.", "num.", "núm.", "art.", "vs.", "aprox.",
@@ -196,8 +319,8 @@ def _encontrar_corte_frase(buf: str) -> tuple[int, int] | None:
         fin_frase = m.start() + 1
         candidato = buf[:fin_frase]
         if buf[m.start()] == ".":
-            ultimo_token = candidato.rsplit(None, 1)[-1].lower()
-            if ultimo_token in _ABREVIATURAS_NO_CORTE or _PATRON_ITEM_LISTA.match(candidato.strip()):
+            ultimo_token = candidato.rsplit(None, 1)[-1].lstrip("([{\"'«¿¡").lower()
+            if ultimo_token in _ABREVIATURAS_NO_CORTE or _PATRON_ITEM_LISTA.search(candidato.strip()):
                 continue
         return fin_frase, m.end()
     return None
@@ -246,133 +369,138 @@ def extraer_frases(flujo_texto):
         yield resto
 
 
+def _vaciar_cola_temporales(cola: queue.Queue) -> None:
+    while True:
+        try:
+            pendiente = cola.get_nowait()
+        except queue.Empty:
+            break
+        _eliminar_archivos_seguros(pendiente)
+
+
+def _encolar_audio_seguro(
+    cola: queue.Queue,
+    ruta_audio: str,
+    detenido_fn,
+) -> bool:
+    while not detenido_fn():
+        try:
+            cola.put(ruta_audio, timeout=0.1)
+            return True
+        except queue.Full:
+            continue
+    _eliminar_archivos_seguros(ruta_audio)
+    return False
+
+
+def _producir_frases_streaming(
+    frases_iter,
+    voz_activa: str,
+    cola: queue.Queue,
+    cancelar_prod: threading.Event,
+    evento_detener: threading.Event | None,
+) -> None:
+    """Worker productor del pipeline streaming: sintetiza frases y las encola."""
+    def _detenido_local() -> bool:
+        return cancelar_prod.is_set() or _esta_detenido(evento_detener)
+
+    beep_emitido = False
+    usar_runner = asyncio.run is _ASYNCIO_RUN_ORIGINAL
+    runner = asyncio.Runner() if usar_runner else None
+    try:
+        if runner is not None:
+            runner.__enter__()
+        for frase in frases_iter:
+            if _detenido_local():
+                break
+            frase_limpia = limpiar_para_tts(frase)
+            if not frase_limpia:
+                continue
+            ruta_audio = _sintetizar_audio(
+                frase_limpia,
+                voz_activa,
+                runner=runner,
+                evento_detener=evento_detener,
+                etiqueta_log="[STR] ",
+            )
+            if ruta_audio:
+                if not _encolar_audio_seguro(cola, ruta_audio, _detenido_local):
+                    break
+            elif not beep_emitido and not _detenido_local():
+                beep_emitido = True
+                _emitir_beep_windows()
+    except Exception as e:
+        logging.error("[STR] Error en hilo productor de TTS: %s", e)
+    finally:
+        if runner is not None:
+            try:
+                runner.__exit__(None, None, None)
+            except Exception as exc:
+                logging.debug("[STR] Error cerrando asyncio.Runner: %s", exc)
+        with contextlib.suppress(queue.Full):
+            cola.put(None, timeout=0.5)
+
+
 def reproducir_frases_streaming(
     frases_iter,
-    voz: str = VOZ_TTS,
+    voz: str | None = None,
     on_start: callable = None,
+    evento_detener: threading.Event | None = None,
 ) -> None:
     """
     Reproduce un iterable de frases de texto con TTS pipeline streaming:
-    un hilo productor sintetiza cada frase a .mp3 en paralelo mientras
-    el hilo actual (consumidor) reproduce los archivos en orden.
-
-    Arquitectura:
-      - Cola bounded  : queue.Queue(maxsize=4) — back-pressure natural.
-      - Productor     : hilo daemon que sintetiza y encola rutas de .mp3.
-      - Consumidor    : hilo actual que desencola y reproduce con pygame.
-      - Centinela     : None al final de la cola indica fin de producción.
-      - on_start      : callback disparado justo antes del PRIMER play().
-      - Limpieza      : cada .mp3 se elimina inmediatamente tras reproducirlo.
-
-    Parámetros
-    ----------
-    frases_iter : iterable de str
-        Frases ya segmentadas (salida de extraer_frases() o lista manual).
-    voz : str
-        Voz de edge-tts.
-    on_start : callable, opcional
-        Se invoca exactamente una vez, antes del primer pygame.play().
+    un hilo productor sintetiza cada frase en paralelo mientras el hilo actual
+    (consumidor) reproduce los archivos en orden con soporte de cancelación.
     """
+    voz_activa = voz or getattr(config, "VOZ_TTS", VOZ_TTS)
     cola: queue.Queue = queue.Queue(maxsize=4)
+    cancelar_prod = threading.Event()
 
-    # ── Hilo productor: síntesis TTS → archivos temporales ──────────────────
-    def _productor():
-        beep_emitido = False
-        try:
-            for frase in frases_iter:
-                frase_limpia = limpiar_para_tts(frase)
-                if not frase_limpia:
-                    continue
-                tmp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
-                ruta = tmp.name
-                tmp.close()
-                sintetizado = False
-                for intento in range(2):
-                    try:
-                        asyncio.run(
-                            asyncio.wait_for(
-                                _generar_audio_edge(frase_limpia, voz, ruta),
-                                timeout=8,
-                            )
-                        )
-                        sintetizado = True
-                        break
-                    except Exception as e:
-                        logging.warning("[STR] TTS intento %d falló: %s", intento + 1, e)
-                if sintetizado:
-                    cola.put(ruta)
-                else:
-                    ruta_wav = ruta[:-4] + ".wav"
-                    if _generar_audio_sapi_windows(frase_limpia, ruta_wav):
-                        logging.info("[STR] Usando voz local de respaldo (Windows SAPI5).")
-                        try:
-                            os.remove(ruta)
-                        except Exception:
-                            pass
-                        cola.put(ruta_wav)
-                    else:
-                        # Fallback sonoro solo en la primera frase fallida
-                        if not beep_emitido and sys.platform == "win32":
-                            beep_emitido = True
-                            try:
-                                import winsound
-                                winsound.MessageBeep()
-                            except Exception:
-                                pass
-                        # Limpiar los temporales vacíos y no encolar
-                        for ruta_tmp in (ruta, ruta_wav):
-                            try:
-                                if os.path.exists(ruta_tmp):
-                                    os.remove(ruta_tmp)
-                            except Exception:
-                                pass
-        except Exception as e:
-            logging.error("[STR] Error en hilo productor de TTS: %s", e)
-        finally:
-            # Centinela: indica al consumidor que no hay más frases
-            cola.put(None)
-
-    hilo = threading.Thread(target=_productor, daemon=True, name="tts-streaming-producer")
+    hilo = threading.Thread(
+        target=_producir_frases_streaming,
+        args=(frases_iter, voz_activa, cola, cancelar_prod, evento_detener),
+        daemon=True,
+        name="tts-streaming-producer",
+    )
     hilo.start()
 
-    # ── Consumidor: reproduce en orden en el hilo actual ────────────────────
-    primer_audio = True
-    hablando_notificado = False
+    estado_habla = {"primer": True, "notificado": False}
+
+    def _inicio_primer_audio():
+        if estado_habla["primer"]:
+            if callable(on_start):
+                on_start()
+            _disparar_callback_habla(True)
+            estado_habla["notificado"] = True
+            estado_habla["primer"] = False
+
     try:
         while True:
             ruta = cola.get()
             if ruta is None:
                 break
+            if _esta_detenido(evento_detener):
+                cancelar_prod.set()
+                _eliminar_archivos_seguros(ruta)
+                break
             try:
-                with _LOCK_AUDIO:
-                    if not pygame.mixer.get_init():
-                        pygame.mixer.init()
-                    pygame.mixer.music.load(ruta)
-                    # Disparar on_start solo antes del PRIMER sample de audio
-                    if primer_audio:
-                        if callable(on_start):
-                            on_start()
-                        _disparar_callback_habla(True)
-                        hablando_notificado = True
-                        primer_audio = False
-                    pygame.mixer.music.play()
-                    while pygame.mixer.music.get_busy():
-                        time.sleep(0.05)
-                    pygame.mixer.music.unload()
+                interrumpido = _reproducir_clip(
+                    ruta,
+                    on_start=_inicio_primer_audio,
+                    evento_detener=evento_detener,
+                    notificar_habla=False,
+                )
+                if interrumpido:
+                    cancelar_prod.set()
+                    break
             except Exception as e:
                 logging.error("[STR] Error reproduciendo frase: %s", e)
             finally:
-                with _LOCK_AUDIO:
-                    try:
-                        pygame.mixer.music.unload()
-                    except Exception:
-                        pass
-                try:
-                    os.remove(ruta)
-                except Exception:
-                    pass
+                _eliminar_archivos_seguros(ruta)
     finally:
-        if hablando_notificado:
+        cancelar_prod.set()
+        _vaciar_cola_temporales(cola)
+        if estado_habla["notificado"]:
             _disparar_callback_habla(False)
 
     hilo.join(timeout=2)

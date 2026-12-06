@@ -49,13 +49,16 @@ def test_resiliencia_microfono_no_disponible():
     rec.listen.side_effect = OSError("No default input device available")
 
     with patch("jinxas.percepcion.sr.Recognizer", return_value=rec), \
-         patch("jinxas.percepcion.sr.Microphone", side_effect=OSError("Dispositivo no encontrado")):
-        with pytest.raises(MicrofonoNoDisponible):
-            escuchar_y_transcribir()
+         patch("jinxas.percepcion.sr.Microphone", side_effect=OSError("Dispositivo no encontrado")), \
+         pytest.raises(MicrofonoNoDisponible):
+        escuchar_y_transcribir()
 
 
-def test_resiliencia_clima_sin_internet():
+def test_resiliencia_clima_sin_internet(monkeypatch):
     """Si wttr.in no responde por falta de conexion o timeout, devuelve mensaje informativo."""
+    from jinxas import herramientas
+
+    monkeypatch.setattr(herramientas, "_cache_clima", (0.0, ""))
     with patch("jinxas.herramientas.requests.get", side_effect=Exception("Fallo DNS o timeout")):
         resultado = obtener_clima()
         assert "no se pudo obtener el clima" in resultado.lower() or "error" in resultado.lower()
@@ -63,15 +66,20 @@ def test_resiliencia_clima_sin_internet():
 
 def test_resiliencia_temperatura_fallback():
     """Si PowerShell/WMI no expone sensores termicos, usa el porcentaje de CPU como fallback honesto."""
-    with patch("jinxas.herramientas.subprocess.run", side_effect=OSError("No PowerShell")):
-        with patch("jinxas.herramientas.psutil.cpu_percent", return_value=15.5):
-            res = obtener_temperatura()
-            assert "15.5%" in res or "sensores" in res.lower()
+    with patch("jinxas.herramientas.subprocess.run", side_effect=OSError("No PowerShell")), \
+         patch("jinxas.herramientas.psutil.cpu_percent", return_value=15.5):
+        res = obtener_temperatura()
+        assert "15.5%" in res or "sensores" in res.lower()
 
 
 def test_resiliencia_tts_error_audio():
     """Si edge-tts falla, reproducir_voz no colapsa el hilo y finaliza limpiamente."""
-    with patch("jinxas.voz.asyncio.run", side_effect=RuntimeError("Fallo edge-tts")):
+    def _cerrar_wait_for(coro, *args, **kwargs):
+        if hasattr(coro, "close"):
+            coro.close()
+
+    with patch("jinxas.voz.asyncio.wait_for", new=_cerrar_wait_for), \
+         patch("jinxas.voz.asyncio.run", side_effect=RuntimeError("Fallo edge-tts")):
         # No debe propagar excepcion hacia arriba
         reproducir_voz("Texto de prueba")
 

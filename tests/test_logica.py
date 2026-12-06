@@ -1,48 +1,9 @@
-import os
-import sys
-from unittest.mock import MagicMock
 import pytest
 
-# Asegurar que el directorio raíz del proyecto esté en sys.path
-_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _ROOT_DIR not in sys.path:
-    sys.path.insert(0, _ROOT_DIR)
-
-# ---------------------------------------------------------------------------
-# Aislamiento de módulos pesados (ML/Torch/Whisper/FAISS/Audio/UI)
-# Permite ejecutar estos tests de lógica pura en milisegundos y en CI ligero.
-# ---------------------------------------------------------------------------
-MODULOS_PESADOS = [
-    "torch",
-    "whisper",
-    "faiss",
-    "sentence_transformers",
-    "speech_recognition",
-    "pyaudio",
-    "pygame",
-    "webview",
-    "ollama",
-    "edge_tts",
-    "thefuzz",
-    "psutil",
-    "requests",
-    "memoria_rag",
-    "voz",
-    "percepcion",
-    "cerebro",
-    "herramientas",
-    "interfaz",
-]
-
-for mod in MODULOS_PESADOS:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Importación segura de módulos bajo prueba
-import config
-from comandos import COMANDOS_SALIDA, COMANDOS_REINICIO
-from jinxas.__main__ import normalizar, _extraer_llamada
-from memoria import _normalizar_nombre_archivo
+from jinxas import config
+from jinxas.comandos import COMANDOS_REINICIO, COMANDOS_SALIDA
+from jinxas.__main__ import _extraer_llamada, normalizar
+from jinxas.memoria import _normalizar_nombre_archivo
 
 
 # ===========================================================================

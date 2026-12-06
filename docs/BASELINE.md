@@ -54,17 +54,18 @@ Las métricas mostradas a continuación provienen de los registros históricos r
 
 La siguiente tabla resume el impacto arquitectónico y las mejoras medidas o proyectadas tras implementar las optimizaciones de consolidación:
 
-| Etapa / Optimización | Línea Base (Pre-F2) | Post-F1/F2 (Objetivo / Estimado) | Mediana Real Validada | Mecanismo e Impacto |
+| Etapa / Optimización | Línea Base (Pre-F2) | Post-F1/F2 (Objetivo / Estimado) | Medición Real (`logs/jinx.log`) | Mecanismo e Impacto |
 |---|:---:|:---:|:---:|---|
-| **STT recurrente** (F1-04 / F1-05) | 9,185 ms | 2,800 – 3,500 ms | *[Pendiente sesión de voz en vivo]* | Caché en RAM de `_MODELO_WHISPER_COMANDOS` y eliminación de `adjust_for_ambient_noise` en comandos. Ahorro de ~5.5 s. |
-| **LLM en conversación** (F2-01) | 18,393 ms | 12,000 – 15,000 ms | *[Pendiente sesión de voz en vivo]* | `LLM_KEEP_ALIVE = "30m"` evita evicciones de RAM. Opciones fijadas: `num_ctx: 4096`, `num_predict: 256`. |
+| **STT recurrente** (F1-04 / F1-05) | 9,185 ms | 2,800 – 3,500 ms | **3,930 – 7,652 ms** (sesión 2026-12-02) | Caché en RAM de `_MODELO_WHISPER_COMANDOS` y calibración periódica cada 5 min propagada a comandos. |
+| **LLM en conversación** (F2-01) | 18,393 ms | 12,000 – 15,000 ms | **16,716 – 19,924 ms** (`15.1–15.3 tok/s`) | `LLM_KEEP_ALIVE = "30m"`, `num_ctx: 4096`, `num_predict: 256` y timeouts HTTP explícitos. |
 | **Atajos deterministas** (F2-03) | 18,393 ms | **0 ms** (bypass LLM) | **0 ms** ✅ | Comandos como *"abre la calculadora"* o *"cómo está la RAM"* resueltos directamente por [atajos.py](../jinxas/atajos.py). |
-| **TTFA (Time to First Audio)** (F2-02 / F2-06) | ~34,511 ms | **1,500 – 2,500 ms** (post-STT) | *[Pendiente sesión de voz en vivo]* | Streaming por frases (`FIN_DE_FRASE` + productor/consumidor). El primer audio suena con la primera frase emitida por Ollama. |
+| **TTFA (Time to First Audio)** (F2-02 / F2-06) | ~34,511 ms | **1,500 – 2,500 ms** (con `JINX_STREAMING=1`) | **17,849 – 24,326 ms** (modo clásico `STREAMING=False`, 2026-12-02) | En modo clásico espera respuesta completa; con `JINX_STREAMING=1` emite audio desde la primera frase. |
+| **Frases fijas TTS** (`v0.5.5`) | 700 – 1,500 ms (red) | **< 20 ms** (cache hit disco) | **< 20 ms** ✅ | Caché persistente en `.jinx_cache/tts_frases/` para `"Dime"`, `"Hasta luego."` y confirmaciones. |
 | **Arranque en frío global** (F2-07) | 11.3 s | **< 1.8 s** | **~1.5 s** ✅ | Lazy imports en [memoria_rag.py](../jinxas/memoria_rag.py) e indexación FAISS en hilo daemon en segundo plano (`_lock_rag`). |
-| **Consulta de Clima** (F2-08) | 800 – 1,800 ms (HTTP) | **< 1 ms** (cache hit) | **< 1 ms** ✅ | Caché en memoria de 10 minutos (600 s TTL) en `obtener_clima()` ([herramientas.py](../jinxas/herramientas.py)). |
+| **Consulta de Clima** (F2-08) | 800 – 1,800 ms (HTTP) | **< 1 ms** (cache hit) | **< 1 ms** ✅ | Caché en memoria de 10 minutos (600 s TTL con `time.monotonic()`) en `obtener_clima()` ([herramientas.py](../jinxas/herramientas.py)). |
 
 > [!NOTE]  
-> Los valores marcados como *`[Pendiente sesión de voz en vivo]`* corresponden a métricas end-to-end con micrófono en caliente (`[METRICA_HONESTA]` y `[TURNO]`). Serán rellenados automáticamente con la mediana obtenida tras completar una sesión de voz de 10 turnos representativos.
+> Las mediciones reales de la sesión del `2026-12-02` (`logs/jinx.log`) corresponden al modo por defecto (`STREAMING = False`). La mediana de 10 turnos en vivo con `JINX_STREAMING=1` permanece disponible para ejecutarse mediante el protocolo de la sección 5.
 
 ---
 
@@ -93,9 +94,10 @@ La siguiente tabla resume el impacto arquitectónico y las mejoras medidas o pro
 
 Para consolidar las celdas marcadas como pendientes tras una sesión de voz:
 
-1. Ejecutar el asistente con streaming habilitado (`STREAMING = True` en [config.py](../jinxas/config.py)):
-   ```bash
-   python main.py
+1. Ejecutar el asistente con streaming habilitado mediante variable de entorno (`JINX_STREAMING=1`):
+   ```powershell
+   $env:JINX_STREAMING = "1"
+   python -m jinxas
    ```
 2. Realizar 10 turnos de voz variados:
    - 2 comandos de sistema / atajos (*"¿cómo está la RAM?", "¿qué temperatura tiene?"*).
@@ -135,5 +137,5 @@ El evaluador validó la sincronización y resolución sobre las 8 herramientas r
 8. `buscar_nota`: Búsqueda literal por subcadena en títulos y contenidos Markdown.
 
 > [!NOTE]
-> La suite `tests/eval_tools.py` se mantiene clasificada con el marcador `@pytest.mark.integration` (y ejecución como script standalone) para no ralentizar ni bloquear el flujo de integración continua (CI) de desarrollo en GitHub Actions, dado que requiere la presencia de un daemon de Ollama activo con el modelo descargado en memoria.
+> `tests/eval_tools.py` es un **script standalone** (no es recolectado por `pytest`, cuya configuración apunta a `test_*.py`) pensado para ejecutarse manualmente cuando hay un daemon de Ollama activo con `qwen2.5:3b` en memoria, evitando ralentizar o bloquear CI en GitHub Actions.
 

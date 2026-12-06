@@ -32,6 +32,13 @@ _lock_modelo = threading.Lock()
 _indexando: bool = False
 _reindex_pendiente: bool = False
 
+
+def _set_indexando(valor: bool) -> None:
+    """Actualiza _indexando siempre protegido por _lock_rag."""
+    global _indexando
+    with _lock_rag:
+        _indexando = valor
+
 # ---------------------------------------------------------------------------
 # Carga perezosa de modelo de embeddings
 # ---------------------------------------------------------------------------
@@ -124,57 +131,73 @@ def _asegurar_indice() -> None:
 # F3-02 — Chunking contextual
 # ---------------------------------------------------------------------------
 
+def _partir_texto_largo(texto: str, max_chars: int) -> list[str]:
+    """Divide una frase o bloque sin puntuación que exceda max_chars respetando espacios."""
+    trozos: list[str] = []
+    restante = texto
+    while len(restante) > max_chars:
+        corte = restante.rfind(" ", 0, max_chars + 1)
+        if corte <= 0:
+            corte = max_chars
+        trozo = restante[:corte].strip()
+        if trozo:
+            trozos.append(trozo)
+        restante = restante[corte:].strip()
+    if restante.strip():
+        trozos.append(restante.strip())
+    return trozos
+
+
+def _dividir_parrafo_largo(parrafo: str, titulo: str, max_chars: int) -> list[str]:
+    """Divide un párrafo que supera max_chars por frases y partición dura si es necesario."""
+    salida: list[str] = []
+    fragmento = ""
+    for frase in re.split(r"(?<=[.!?…])\s+", parrafo):
+        if len(frase) > max_chars:
+            if fragmento.strip():
+                salida.append(f"{titulo}\n{fragmento.strip()}")
+                fragmento = ""
+            partes = _partir_texto_largo(frase, max_chars)
+            for parte in partes[:-1]:
+                salida.append(f"{titulo}\n{parte}")
+            fragmento = partes[-1] if partes else ""
+        elif len(fragmento) + len(frase) + 1 <= max_chars:
+            fragmento = (fragmento + " " + frase).strip()
+        else:
+            if fragmento.strip():
+                salida.append(f"{titulo}\n{fragmento.strip()}")
+            fragmento = frase
+    if fragmento.strip():
+        salida.append(f"{titulo}\n{fragmento.strip()}")
+    return salida
+
+
 def dividir_en_chunks(texto: str, titulo: str, max_chars: int = None) -> list:
     """
     Divide *texto* en chunks semánticos con contexto del título.
-
-    Estrategia:
-    1. Divide por encabezados Markdown (# / ## / ###).
-    2. Dentro de cada sección acumula párrafos (separados por \\n\\n).
-    3. Si un párrafo individual supera max_chars, lo parte por frases.
-    4. Cada chunk lleva el título de la nota como prefijo.
-
-    Retorna list[str] con los textos ya prefijados.
     """
     if max_chars is None:
         max_chars = getattr(config, "MAX_CHARS_CHUNK", 900)
 
-    secciones = re.split(r"(?m)^(?=#{1,3} )", texto)
     chunks = []
-
-    for seccion in secciones:
-        seccion = seccion.strip()
+    for seccion_raw in re.split(r"(?m)^(?=#{1,3} )", texto):
+        seccion = seccion_raw.strip()
         if not seccion:
             continue
 
-        parrafos = re.split(r"\n\n+", seccion)
         acumulado = ""
-
-        for parrafo in parrafos:
-            parrafo = parrafo.strip()
+        for parrafo_raw in re.split(r"\n\n+", seccion):
+            parrafo = parrafo_raw.strip()
             if not parrafo:
                 continue
 
-            # Si el párrafo individual ya supera max_chars, dividir por frases
             if len(parrafo) > max_chars:
-                # Vaciar acumulado primero
                 if acumulado.strip():
                     chunks.append(f"{titulo}\n{acumulado.strip()}")
                     acumulado = ""
-                frases = re.split(r"(?<=[.!?…])\s+", parrafo)
-                fragmento_frase = ""
-                for frase in frases:
-                    if len(fragmento_frase) + len(frase) + 1 <= max_chars:
-                        fragmento_frase = (fragmento_frase + " " + frase).strip()
-                    else:
-                        if fragmento_frase.strip():
-                            chunks.append(f"{titulo}\n{fragmento_frase.strip()}")
-                        fragmento_frase = frase
-                if fragmento_frase.strip():
-                    chunks.append(f"{titulo}\n{fragmento_frase.strip()}")
+                chunks.extend(_dividir_parrafo_largo(parrafo, titulo, max_chars))
                 continue
 
-            # Acumular párrafo normal
             candidato = (acumulado + "\n\n" + parrafo).strip() if acumulado else parrafo
             if len(candidato) <= max_chars:
                 acumulado = candidato
@@ -186,7 +209,6 @@ def dividir_en_chunks(texto: str, titulo: str, max_chars: int = None) -> list:
         if acumulado.strip():
             chunks.append(f"{titulo}\n{acumulado.strip()}")
 
-    # Garantizar al menos un chunk si el texto no estaba vacío
     if not chunks and texto.strip():
         chunks.append(f"{titulo}\n{texto.strip()[:max_chars]}")
 
@@ -216,7 +238,7 @@ def _cargar_manifiesto() -> dict:
     ruta = _ruta_manifiesto()
     if os.path.exists(ruta):
         try:
-            with open(ruta, "r", encoding="utf-8") as f:
+            with open(ruta, encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
             logging.warning("[RAG] No se pudo leer el manifiesto: %s", e)
@@ -247,19 +269,278 @@ def _manifiesto_es_compatible(manifiesto: dict) -> bool:
 # F3-01 / F3-05 — construir_indice con caché incremental
 # ---------------------------------------------------------------------------
 
+def _cargar_indice_y_entradas(faiss_mod, dim: int) -> tuple[object, dict, int, str]:
+    """Carga el manifiesto y el índice FAISS desde caché si son válidos y compatibles."""
+    manifiesto = _cargar_manifiesto()
+    if not _manifiesto_es_compatible(manifiesto):
+        logging.info("[RAG] Configuración cambió. Reconstruyendo índice desde cero.")
+        manifiesto = {}
+
+    entradas: dict = {
+        k: v for k, v in manifiesto.items()
+        if k not in ("modelo", "max_chars_chunk", "next_id")
+    }
+    ruta_idx = _ruta_indice()
+    descartar_cache = False
+    nuevo_indice = None
+
+    if manifiesto:
+        if not os.path.exists(ruta_idx):
+            logging.warning("[RAG] Manifiesto no vacío pero falta el archivo del índice. Descartando caché.")
+            descartar_cache = True
+        else:
+            try:
+                nuevo_indice = faiss_mod.read_index(ruta_idx)
+                esperados = sum(len(e.get("ids", [])) for e in entradas.values())
+                ntotal = getattr(nuevo_indice, "ntotal", None)
+                if ntotal != esperados:
+                    logging.warning("[RAG] ntotal (%s) != IDs esperados (%d). Descartando caché.", ntotal, esperados)
+                    descartar_cache = True
+                else:
+                    logging.info("[RAG] Índice cargado desde caché.")
+            except Exception as e:
+                logging.warning("[RAG] No se pudo leer el índice en caché: %s. Reindexando.", e)
+                descartar_cache = True
+
+    if descartar_cache or not manifiesto or nuevo_indice is None:
+        return faiss_mod.IndexIDMap2(faiss_mod.IndexFlatIP(dim)), {}, 0, ruta_idx
+    return nuevo_indice, entradas, manifiesto.get("next_id", 0), ruta_idx
+
+
+def _escanear_archivos_boveda(ruta_vault: str) -> dict[str, str]:
+    """Recorre recursivamente la bóveda omitiendo carpetas/archivos ocultos y enlaces externos."""
+    raiz_real = os.path.realpath(ruta_vault)
+    archivos_actuales: dict[str, str] = {}
+    for raiz, dirs, archivos in os.walk(ruta_vault):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for nombre in archivos:
+            if not (nombre.lower().endswith(".md") and not nombre.startswith(".")):
+                continue
+            ruta_completa = os.path.join(raiz, nombre)
+            ruta_real = os.path.realpath(ruta_completa)
+            try:
+                if os.path.commonpath([raiz_real, ruta_real]) != raiz_real:
+                    logging.warning("[RAG] Enlace fuera de la bóveda ignorado: %s", ruta_completa)
+                    continue
+            except ValueError:
+                logging.warning("[RAG] Enlace en otra unidad ignorado: %s", ruta_completa)
+                continue
+            archivos_actuales[os.path.relpath(ruta_completa, ruta_vault)] = ruta_completa
+    return archivos_actuales
+
+
+def _purgar_eliminados(nuevo_indice, entradas: dict, archivos_actuales: dict) -> int:
+    """Elimina del índice y del manifiesto las notas que ya no existen en disco."""
+    eliminados = [r for r in entradas if r not in archivos_actuales]
+    for ruta_rel in eliminados:
+        ids_viejos = entradas[ruta_rel].get("ids", [])
+        if ids_viejos:
+            try:
+                nuevo_indice.remove_ids(np.array(ids_viejos, dtype=np.int64))
+            except Exception as e:
+                logging.warning("[RAG] No se pudieron eliminar IDs de '%s': %s", ruta_rel, e)
+        del entradas[ruta_rel]
+        logging.info("[RAG] Nota eliminada del índice: %s", ruta_rel)
+    return len(eliminados)
+
+
+def _sincronizar_archivo_en_indice(
+    ruta_rel: str,
+    ruta_completa: str,
+    modelo,
+    max_chars: int,
+    nuevo_indice,
+    entradas: dict,
+    nuevos_fragmentos: list,
+    next_id: int,
+) -> tuple[int, list, bool, bool]:
+    """Sincroniza una nota individual. Retorna (next_id, nuevos_fragmentos, cambio_vector, cambio_meta)."""
+    try:
+        st = os.stat(ruta_completa)
+        mtime_actual, size_actual = st.st_mtime, st.st_size
+    except Exception as e:
+        logging.warning("[RAG] No se pudo stat '%s': %s", ruta_completa, e)
+        return next_id, nuevos_fragmentos, False, False
+
+    entrada_previa = entradas.get(ruta_rel)
+    sha1_actual = None
+    if entrada_previa is not None:
+        mtime_igual = abs(entrada_previa.get("mtime", 0) - mtime_actual) < 1e-3
+        size_prev = entrada_previa.get("size")
+        if mtime_igual and size_prev is not None and size_prev == size_actual:
+            return next_id, nuevos_fragmentos, False, False
+        try:
+            sha1_actual = _sha1_archivo(ruta_completa)
+        except Exception as e:
+            logging.warning("[RAG] No se pudo calcular hash de '%s': %s", ruta_completa, e)
+            return next_id, nuevos_fragmentos, False, False
+        if entrada_previa.get("sha1") == sha1_actual:
+            entrada_previa["mtime"] = mtime_actual
+            entrada_previa["size"] = size_actual
+            return next_id, nuevos_fragmentos, False, True
+
+    if sha1_actual is None:
+        try:
+            sha1_actual = _sha1_archivo(ruta_completa)
+        except Exception as e:
+            logging.warning("[RAG] No se pudo calcular hash de '%s': %s", ruta_completa, e)
+            return next_id, nuevos_fragmentos, False, False
+
+    # Leer contenido ANTES de eliminar IDs previos para preservar integridad en error de I/O
+    try:
+        with open(ruta_completa, encoding="utf-8", errors="ignore") as f:
+            contenido = f.read()
+    except Exception as e:
+        logging.warning("[RAG] No se pudo leer '%s': %s", ruta_completa, e)
+        return next_id, nuevos_fragmentos, False, False
+
+    if entrada_previa:
+        ids_viejos = entrada_previa.get("ids", [])
+        if ids_viejos:
+            try:
+                nuevo_indice.remove_ids(np.array(ids_viejos, dtype=np.int64))
+            except Exception as e:
+                logging.warning("[RAG] remove_ids '%s': %s", ruta_rel, e)
+        ids_viejos_set = set(ids_viejos)
+        nuevos_fragmentos = [frag for frag in nuevos_fragmentos if frag.get("_id") not in ids_viejos_set]
+
+    titulo = os.path.splitext(os.path.basename(ruta_completa))[0]
+    chunks_txt = dividir_en_chunks(contenido, titulo, max_chars) if contenido.strip() else []
+    if not chunks_txt:
+        if entrada_previa:
+            entradas.pop(ruta_rel, None)
+            return next_id, nuevos_fragmentos, True, False
+        return next_id, nuevos_fragmentos, False, False
+
+    vectores = modelo.encode(
+        chunks_txt,
+        batch_size=32,
+        show_progress_bar=False,
+        convert_to_numpy=True,
+        normalize_embeddings=True,
+    ).astype(np.float32)
+
+    ids_nuevos = list(range(next_id, next_id + len(chunks_txt)))
+    next_id += len(chunks_txt)
+    nuevo_indice.add_with_ids(vectores, np.array(ids_nuevos, dtype=np.int64))
+
+    for chunk_id, chunk_txt in zip(ids_nuevos, chunks_txt, strict=False):
+        nuevos_fragmentos.append({"archivo": os.path.basename(ruta_rel), "texto": chunk_txt, "_id": chunk_id})
+
+    entradas[ruta_rel] = {
+        "mtime": mtime_actual,
+        "size": size_actual,
+        "sha1": sha1_actual,
+        "ids": ids_nuevos,
+        "chunks": chunks_txt,
+    }
+    logging.info("[RAG] Nota indexada: %s (%d chunks)", ruta_rel, len(chunks_txt))
+    return next_id, nuevos_fragmentos, True, False
+
+
+def _persistir_cache(
+    faiss_mod,
+    nuevo_indice,
+    entradas: dict,
+    next_id: int,
+    max_chars: int,
+    hubo_cambios: bool,
+    metadatos_actualizados: bool,
+    ruta_idx: str,
+) -> None:
+    """Persiste atómicamente el índice y/o manifiesto en disco según corresponda."""
+    nuevo_manifiesto = {
+        "modelo": config.MODELO_EMBEDDINGS,
+        "max_chars_chunk": max_chars,
+        "next_id": next_id,
+        **entradas,
+    }
+    if hubo_cambios:
+        _asegurar_cache_dir()
+        try:
+            _escritura_atomica(_ruta_indice(), lambda tmp, idx=nuevo_indice: faiss_mod.write_index(idx, tmp))
+        except Exception as e:
+            logging.warning("[RAG] No se pudo guardar el índice en caché: %s", e)
+            return
+        try:
+            _guardar_manifiesto(nuevo_manifiesto)
+        except Exception as e:
+            logging.warning("[RAG] No se pudo guardar el manifiesto en caché: %s", e)
+    elif metadatos_actualizados and os.path.exists(ruta_idx):
+        try:
+            _guardar_manifiesto(nuevo_manifiesto)
+        except Exception as e:
+            logging.warning("[RAG] No se pudo actualizar metadatos del manifiesto: %s", e)
+
+
+def _ejecutar_pasada_construccion(faiss_mod, panel=None) -> int:
+    """Ejecuta una pasada completa de sincronización incremental de la bóveda."""
+    global _indice, _fragmentos, _origenes
+
+    modelo = _obtener_modelo()
+    raw_dim = (
+        modelo.get_embedding_dimension()
+        if hasattr(modelo, "get_embedding_dimension")
+        else modelo.get_sentence_embedding_dimension()
+    )
+    dim = int(raw_dim)
+    ruta_vault = config.RUTA_VAULT
+    max_chars = getattr(config, "MAX_CHARS_CHUNK", 900)
+    logging.info("[RAG] Iniciando construcción del índice sobre: %s", ruta_vault)
+
+    if not os.path.isdir(ruta_vault):
+        logging.warning("[RAG] La bóveda no existe en '%s'. Índice vacío.", ruta_vault)
+        if panel:
+            panel.actualizar_satelite(3, 3, "Memoria RAG", "Bóveda no encontrada")
+        with _lock_rag:
+            _indice = None
+            _fragmentos = []
+            _origenes = []
+        return 0
+
+    nuevo_indice, entradas, next_id, ruta_idx = _cargar_indice_y_entradas(faiss_mod, dim)
+    archivos_actuales = _escanear_archivos_boveda(ruta_vault)
+    n_eliminados = _purgar_eliminados(nuevo_indice, entradas, archivos_actuales)
+
+    nuevos_fragmentos: list = [
+        {"archivo": os.path.basename(ruta_rel), "texto": chunk_txt, "_id": chunk_id}
+        for ruta_rel, meta in entradas.items()
+        for chunk_id, chunk_txt in zip(meta.get("ids", []), meta.get("chunks", []), strict=False)
+    ]
+
+    n_nuevos = 0
+    metadatos_actualizados = False
+    for ruta_rel, ruta_completa in archivos_actuales.items():
+        next_id, nuevos_fragmentos, cambio_vec, cambio_meta = _sincronizar_archivo_en_indice(
+            ruta_rel, ruta_completa, modelo, max_chars, nuevo_indice, entradas, nuevos_fragmentos, next_id
+        )
+        if cambio_vec:
+            n_nuevos += 1
+        if cambio_meta:
+            metadatos_actualizados = True
+
+    hubo_cambios = n_nuevos > 0 or n_eliminados > 0
+    logging.info("[RAG] %d notas nuevas/modificadas, %d eliminadas.", n_nuevos, n_eliminados)
+    _persistir_cache(faiss_mod, nuevo_indice, entradas, next_id, max_chars, hubo_cambios, metadatos_actualizados, ruta_idx)
+
+    total_chunks = len(nuevos_fragmentos)
+    logging.info("[RAG] Índice listo: %d fragmentos.", total_chunks)
+    with _lock_rag:
+        _indice = nuevo_indice
+        _fragmentos = nuevos_fragmentos
+        _origenes = [f["archivo"] for f in nuevos_fragmentos]
+
+    if panel:
+        panel.actualizar_satelite(3, 3, "Memoria RAG", f"{total_chunks} Chunks Listos")
+    return total_chunks
+
+
 def construir_indice(panel=None) -> int:
     """
     Recorre RUTA_VAULT (recursivo, ignora carpetas ocultas) y mantiene un índice
-    FAISS IndexIDMap2(IndexFlatIP) con similitud coseno.
-
-    Caché incremental (.jinx_cache/):
-    - Archivos sin cambios → no se re-vectorizan (detección perezosa mtime + size).
-    - Archivos nuevos/modificados → sus IDs anteriores se eliminan y se re-indexan.
-    - Archivos eliminados → sus IDs se eliminan del índice.
-
-    Thread-safe: usa _lock_construir para serializar ejecuciones y _lock_rag para la escritura atómica final.
+    FAISS IndexIDMap2(IndexFlatIP) con similitud coseno y caché incremental.
     """
-    global _indice, _fragmentos, _origenes, _indexando, _reindex_pendiente
+    global _reindex_pendiente
 
     import faiss  # import perezoso
 
@@ -274,254 +555,11 @@ def construir_indice(panel=None) -> int:
     construir_adquirido = True
     try:
         while True:
-            _indexando = True
+            _set_indexando(True)
             try:
-                modelo = _obtener_modelo()
-                raw_dim = (
-                    modelo.get_embedding_dimension()
-                    if hasattr(modelo, "get_embedding_dimension")
-                    else modelo.get_sentence_embedding_dimension()
-                )
-                dim = int(raw_dim)
-
-                ruta_vault = config.RUTA_VAULT
-                max_chars = getattr(config, "MAX_CHARS_CHUNK", 900)
-
-                logging.info("[RAG] Iniciando construcción del índice sobre: %s", ruta_vault)
-
-                if not os.path.isdir(ruta_vault):
-                    logging.warning("[RAG] La bóveda no existe en '%s'. Índice vacío.", ruta_vault)
-                    if panel:
-                        panel.actualizar_satelite(3, 3, "Memoria RAG", "Bóveda no encontrada")
-                    total_chunks = 0
-                    with _lock_rag:
-                        _indice = None
-                        _fragmentos = []
-                        _origenes = []
-                    with _lock_flag:
-                        if not _reindex_pendiente:
-                            _lock_construir.release()
-                            construir_adquirido = False
-                            break
-                        _reindex_pendiente = False
-                    continue
-
-                # ---- Cargar manifiesto y decidir si reconstruir desde cero --------
-                manifiesto = _cargar_manifiesto()
-                if not _manifiesto_es_compatible(manifiesto):
-                    logging.info("[RAG] Configuración cambió. Reconstruyendo índice desde cero.")
-                    manifiesto = {}
-
-                # Mapa ruta_relativa → metadatos del manifiesto
-                entradas: dict = {k: v for k, v in manifiesto.items()
-                                  if k not in ("modelo", "max_chars_chunk", "next_id")}
-
-                # ---- Cargar índice existente o crear uno nuevo --------------------
-                ruta_idx = _ruta_indice()
-                descartar_cache = False
-                if manifiesto:
-                    if not os.path.exists(ruta_idx):
-                        logging.warning("[RAG] Manifiesto no vacío pero falta el archivo del índice. Descartando caché.")
-                        descartar_cache = True
-                    else:
-                        try:
-                            nuevo_indice = faiss.read_index(ruta_idx)
-                            esperados = sum(len(e.get("ids", [])) for e in entradas.values())
-                            ntotal = getattr(nuevo_indice, "ntotal", None)
-                            if ntotal != esperados:
-                                logging.warning(
-                                    "[RAG] ntotal (%s) != IDs esperados (%d). Descartando caché.",
-                                    ntotal, esperados
-                                )
-                                descartar_cache = True
-                            else:
-                                logging.info("[RAG] Índice cargado desde caché.")
-                        except Exception as e:
-                            logging.warning("[RAG] No se pudo leer el índice en caché: %s. Reindexando.", e)
-                            descartar_cache = True
-
-                if descartar_cache or not manifiesto:
-                    nuevo_indice = faiss.IndexIDMap2(faiss.IndexFlatIP(dim))
-                    manifiesto = {}
-                    entradas = {}
-                    next_id = 0
-                else:
-                    # next_id global para asignar IDs únicos a cada chunk
-                    next_id = manifiesto.get("next_id", 0)
-
-                # ---- Escanear bóveda actual ---------------------------------------
-                archivos_actuales: dict = {}  # ruta_relativa → ruta_completa
-                for raiz, dirs, archivos in os.walk(ruta_vault):
-                    dirs[:] = [d for d in dirs if not d.startswith(".")]
-                    for nombre in archivos:
-                        if nombre.lower().endswith(".md") and not nombre.startswith("."):
-                            ruta_completa = os.path.join(raiz, nombre)
-                            ruta_rel = os.path.relpath(ruta_completa, ruta_vault)
-                            archivos_actuales[ruta_rel] = ruta_completa
-
-                # ---- Detectar archivos eliminados ---------------------------------
-                eliminados = [r for r in entradas if r not in archivos_actuales]
-                for ruta_rel in eliminados:
-                    ids_viejos = entradas[ruta_rel].get("ids", [])
-                    if ids_viejos:
-                        try:
-                            nuevo_indice.remove_ids(np.array(ids_viejos, dtype=np.int64))
-                        except Exception as e:
-                            logging.warning("[RAG] No se pudieron eliminar IDs de '%s': %s", ruta_rel, e)
-                    del entradas[ruta_rel]
-                    logging.info("[RAG] Nota eliminada del índice: %s", ruta_rel)
-
-                # ---- Construir mapa ID → fragmento reutilizando entradas sin cambio
-                nuevos_fragmentos: list = []
-                for ruta_rel, meta in entradas.items():
-                    for chunk_id, chunk_txt in zip(meta.get("ids", []), meta.get("chunks", [])):
-                        nuevos_fragmentos.append({"archivo": os.path.basename(ruta_rel), "texto": chunk_txt, "_id": chunk_id})
-
-                # ---- Procesar archivos nuevos o modificados con SHA-1 perezoso ----
-                n_nuevos = 0
-                for ruta_rel, ruta_completa in archivos_actuales.items():
-                    try:
-                        st = os.stat(ruta_completa)
-                        mtime_actual = st.st_mtime
-                        size_actual = st.st_size
-                    except Exception as e:
-                        logging.warning("[RAG] No se pudo stat '%s': %s", ruta_completa, e)
-                        continue
-
-                    entrada_previa = entradas.get(ruta_rel)
-                    sha1_actual = None
-                    if entrada_previa is not None:
-                        mtime_prev = entrada_previa.get("mtime", 0)
-                        size_prev = entrada_previa.get("size")
-                        mtime_igual = abs(mtime_prev - mtime_actual) < 1e-3
-                        size_igual = (size_prev is not None and size_prev == size_actual)
-
-                        if mtime_igual and size_igual:
-                            continue  # Archivo intacto: sin cálculo de hash ni re-vectorización
-
-                        if mtime_igual and size_prev is None:
-                            # Manifiesto antiguo sin tamaño: verificar SHA-1 por compatibilidad
-                            sha1_actual = _sha1_archivo(ruta_completa)
-                            if entrada_previa.get("sha1") == sha1_actual:
-                                entrada_previa["size"] = size_actual
-                                continue
-                        else:
-                            sha1_actual = _sha1_archivo(ruta_completa)
-                            if entrada_previa.get("sha1") == sha1_actual:
-                                entrada_previa["mtime"] = mtime_actual
-                                entrada_previa["size"] = size_actual
-                                continue
-
-                    if sha1_actual is None:
-                        sha1_actual = _sha1_archivo(ruta_completa)
-
-                    # Eliminar IDs previos si los había
-                    if entrada_previa:
-                        ids_viejos = entrada_previa.get("ids", [])
-                        if ids_viejos:
-                            try:
-                                nuevo_indice.remove_ids(np.array(ids_viejos, dtype=np.int64))
-                            except Exception as e:
-                                logging.warning("[RAG] remove_ids '%s': %s", ruta_rel, e)
-                        nuevos_fragmentos = [
-                            frag for frag in nuevos_fragmentos if frag.get("_id") not in set(ids_viejos)
-                        ]
-
-                    # Leer contenido y generar chunks
-                    try:
-                        with open(ruta_completa, "r", encoding="utf-8", errors="ignore") as f:
-                            contenido = f.read()
-                        if not contenido.strip():
-                            if entrada_previa:
-                                entradas.pop(ruta_rel, None)
-                                n_nuevos += 1
-                            continue
-                    except Exception as e:
-                        logging.warning("[RAG] No se pudo leer '%s': %s", ruta_completa, e)
-                        continue
-
-                    titulo = os.path.splitext(os.path.basename(ruta_completa))[0]
-                    chunks_txt = dividir_en_chunks(contenido, titulo, max_chars)
-                    if not chunks_txt:
-                        if entrada_previa:
-                            entradas.pop(ruta_rel, None)
-                            n_nuevos += 1
-                        continue
-
-                    # Vectorizar solo estos chunks
-                    vectores = modelo.encode(
-                        chunks_txt,
-                        batch_size=32,
-                        show_progress_bar=False,
-                        convert_to_numpy=True,
-                        normalize_embeddings=True,
-                    ).astype(np.float32)
-
-                    ids_nuevos = list(range(next_id, next_id + len(chunks_txt)))
-                    next_id += len(chunks_txt)
-
-                    nuevo_indice.add_with_ids(vectores, np.array(ids_nuevos, dtype=np.int64))
-
-                    for chunk_id, chunk_txt in zip(ids_nuevos, chunks_txt):
-                        nuevos_fragmentos.append({
-                            "archivo": os.path.basename(ruta_rel),
-                            "texto": chunk_txt,
-                            "_id": chunk_id,
-                        })
-
-                    entradas[ruta_rel] = {
-                        "mtime": mtime_actual,
-                        "size": size_actual,
-                        "sha1": sha1_actual,
-                        "ids": ids_nuevos,
-                        "chunks": chunks_txt,
-                    }
-                    n_nuevos += 1
-                    logging.info("[RAG] Nota indexada: %s (%d chunks)", ruta_rel, len(chunks_txt))
-
-                hubo_cambios = n_nuevos > 0 or len(eliminados) > 0
-                logging.info(
-                    "[RAG] %d notas nuevas/modificadas, %d eliminadas.",
-                    n_nuevos, len(eliminados),
-                )
-
-                # ---- Guardar caché atómicamente si hubo cambios -----------
-                if hubo_cambios:
-                    _asegurar_cache_dir()
-                    indice_guardado = False
-                    try:
-                        _escritura_atomica(_ruta_indice(), lambda tmp: faiss.write_index(nuevo_indice, tmp))
-                        indice_guardado = True
-                    except Exception as e:
-                        logging.warning("[RAG] No se pudo guardar el índice en caché: %s", e)
-
-                    # Escribir el manifiesto SOLO si el índice se guardó con éxito
-                    if indice_guardado:
-                        nuevo_manifiesto = {
-                            "modelo": config.MODELO_EMBEDDINGS,
-                            "max_chars_chunk": max_chars,
-                            "next_id": next_id,
-                            **entradas,
-                        }
-                        try:
-                            _guardar_manifiesto(nuevo_manifiesto)
-                        except Exception as e:
-                            logging.warning("[RAG] No se pudo guardar el manifiesto en caché: %s", e)
-
-                total_chunks = len(nuevos_fragmentos)
-                logging.info("[RAG] Índice listo: %d fragmentos.", total_chunks)
-
-                # ---- Escritura atómica de las variables globales ----------
-                with _lock_rag:
-                    _indice = nuevo_indice
-                    _fragmentos = nuevos_fragmentos
-                    _origenes = [f["archivo"] for f in nuevos_fragmentos]
-
-                if panel:
-                    panel.actualizar_satelite(3, 3, "Memoria RAG", f"{total_chunks} Chunks Listos")
-
+                total_chunks = _ejecutar_pasada_construccion(faiss, panel=panel)
             finally:
-                _indexando = False
+                _set_indexando(False)
 
             with _lock_flag:
                 if not _reindex_pendiente:
@@ -530,7 +568,6 @@ def construir_indice(panel=None) -> int:
                     break
                 _reindex_pendiente = False
             logging.info("[RAG] Reindexación pendiente detectada. Ejecutando nueva pasada.")
-
     finally:
         if construir_adquirido:
             _lock_construir.release()
@@ -546,27 +583,17 @@ def agregar_nota_al_indice(ruta_archivo: str = None, contenido: str = None) -> N
     """
     Sincroniza en tiempo real el índice al crear/actualizar una nota.
 
-    Si el archivo existe en disco, lee de disco (fuente única de verdad).
-    Si no existe (test unitario aislado que pasó contenido en memoria),
-    usa contenido como fallback para mantener compatibilidad con Fase 1.
-
-    Protegido con _lock_rag para acceso concurrente seguro.
+    Lee siempre desde disco (fuente única de verdad vía construir_indice).
+    El parámetro `contenido` se conserva solo por compatibilidad de firma con
+    pruebas históricas y no se indexa directamente en memoria.
     """
     _asegurar_indice()
 
     ruta = ruta_archivo or ""
-    archivo_en_disco = ruta and os.path.isfile(ruta)
-
-    if archivo_en_disco:
+    if ruta and os.path.isfile(ruta):
         logging.info("[RAG] Reindexando nota desde disco: %s", ruta)
-        construir_indice()
-        return
-
-    # Fallback: contenido en memoria (compatibilidad Fase 1)
-    if contenido:
-        logging.info("[RAG] Reindexando con contenido en memoria (fallback).")
     else:
-        logging.info("[RAG] agregar_nota_al_indice: sin contenido ni archivo, reindexando.")
+        logging.info("[RAG] Sincronizando índice RAG desde bóveda (compatibilidad de firma).")
     construir_indice()
 
 
@@ -615,12 +642,12 @@ def buscar_semantica(consulta: str, top_k: int = 3) -> str:
         longitud_acumulada = 0
         sep = "\n\n---\n\n"
 
-        for score, idx in zip(scores[0], indices[0]):
+        for score, idx in zip(scores[0], indices[0], strict=False):
             if idx < 0:
                 continue
-            # Buscar por ID de FAISS si está presente en el mapa, o por índice posicional como fallback
+            # Buscar por ID de FAISS si está presente en el mapa; fallback posicional solo en modo legacy sin _id
             frag = mapa_id.get(idx)
-            if frag is None and 0 <= idx < len(fragmentos_local):
+            if frag is None and not mapa_id and 0 <= idx < len(fragmentos_local):
                 frag = fragmentos_local[idx]
             if frag is None:
                 continue

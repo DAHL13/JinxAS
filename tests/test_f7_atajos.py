@@ -5,7 +5,7 @@ Valida el enrutamiento determinista de comandos rápidos y atajos sin invocar al
 así como la resiliencia a mayúsculas, acentos, signos de puntuación y espacios extras.
 """
 import pytest
-from atajos import resolver_atajo
+from jinxas.atajos import resolver_atajo
 
 
 # ── a) Coincidencias de aplicaciones ──────────────────────────────────────────

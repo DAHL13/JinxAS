@@ -10,8 +10,12 @@ Estrategia de mock:
 Los tests son completamente offline y terminan en < 1 s.
 """
 
+import time
 from unittest.mock import MagicMock, patch
-from voz import extraer_frases, reproducir_frases_streaming
+from jinxas import cerebro
+from jinxas.__main__ import ejecutar_turno_streaming
+from jinxas.metricas import CronometroTurno
+from jinxas.voz import extraer_frases, reproducir_frases_streaming
 
 
 # ---------------------------------------------------------------------------
@@ -81,6 +85,11 @@ class TestExtraerFrases:
 # Tests de reproducir_frases_streaming()
 # ---------------------------------------------------------------------------
 
+def _cerrar_coro(coro, *args, **kwargs):
+    if hasattr(coro, "close"):
+        coro.close()
+
+
 class TestReproducirFrasesStreaming:
     """
     Mockeamos _generar_audio_edge para que no haga nada (coroutine vacío),
@@ -93,11 +102,11 @@ class TestReproducirFrasesStreaming:
         frases = ["Primera frase.", "Segunda frase.", "Tercera frase."]
         on_start = MagicMock()
 
-        with patch("voz.asyncio.run"), \
-             patch("voz.asyncio.wait_for"), \
-             patch("voz.os.remove"), \
-             patch("voz.pygame.mixer.get_init", return_value=True), \
-             patch("voz.pygame.mixer.music") as mock_music:
+        with patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+             patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
+             patch("jinxas.voz.os.remove"), \
+             patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
+             patch("jinxas.voz.pygame.mixer.music") as mock_music:
             # Simular que play() termina de inmediato (get_busy devuelve False)
             mock_music.get_busy.return_value = False
 
@@ -118,12 +127,12 @@ class TestReproducirFrasesStreaming:
             rutas_creadas.append(f.name)
             return f
 
-        with patch("voz.tempfile.NamedTemporaryFile", side_effect=_ntf_spy), \
-             patch("voz.asyncio.run"), \
-             patch("voz.asyncio.wait_for"), \
-             patch("voz.os.remove") as mock_remove, \
-             patch("voz.pygame.mixer.get_init", return_value=True), \
-             patch("voz.pygame.mixer.music") as mock_music:
+        with patch("jinxas.voz.tempfile.NamedTemporaryFile", side_effect=_ntf_spy), \
+             patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+             patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
+             patch("jinxas.voz.os.remove") as mock_remove, \
+             patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
+             patch("jinxas.voz.pygame.mixer.music") as mock_music:
             mock_music.get_busy.return_value = False
 
             reproducir_frases_streaming(frases)
@@ -143,11 +152,11 @@ class TestReproducirFrasesStreaming:
         def _load_spy(ruta):
             orden_carga.append(ruta)
 
-        with patch("voz.asyncio.run"), \
-             patch("voz.asyncio.wait_for"), \
-             patch("voz.os.remove"), \
-             patch("voz.pygame.mixer.get_init", return_value=True), \
-             patch("voz.pygame.mixer.music") as mock_music:
+        with patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+             patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
+             patch("jinxas.voz.os.remove"), \
+             patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
+             patch("jinxas.voz.pygame.mixer.music") as mock_music:
             mock_music.get_busy.return_value = False
             mock_music.load.side_effect = _load_spy
 
@@ -160,11 +169,11 @@ class TestReproducirFrasesStreaming:
         """Un iterable vacío no debe lanzar excepción ni llamar a on_start."""
         on_start = MagicMock()
 
-        with patch("voz.asyncio.run"), \
-             patch("voz.asyncio.wait_for"), \
-             patch("voz.os.remove"), \
-             patch("voz.pygame.mixer.get_init", return_value=True), \
-             patch("voz.pygame.mixer.music"):
+        with patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+             patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
+             patch("jinxas.voz.os.remove"), \
+             patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
+             patch("jinxas.voz.pygame.mixer.music"):
             reproducir_frases_streaming([], on_start=on_start)
 
         on_start.assert_not_called()
@@ -173,11 +182,11 @@ class TestReproducirFrasesStreaming:
         """Llamar sin on_start no debe lanzar excepción."""
         frases = ["Una frase."]
 
-        with patch("voz.asyncio.run"), \
-             patch("voz.asyncio.wait_for"), \
-             patch("voz.os.remove"), \
-             patch("voz.pygame.mixer.get_init", return_value=True), \
-             patch("voz.pygame.mixer.music") as mock_music:
+        with patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+             patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
+             patch("jinxas.voz.os.remove"), \
+             patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
+             patch("jinxas.voz.pygame.mixer.music") as mock_music:
             mock_music.get_busy.return_value = False
             # No debe lanzar
             reproducir_frases_streaming(frases)
@@ -192,19 +201,17 @@ class TestProcesarPensamientoStream:
 
     def test_stream_emite_chunks(self):
         """Los chunks del stream se propagan directamente desde ollama.chat."""
-        import cerebro
         chunks_esperados = [
             {"message": {"role": "assistant", "content": "Hola "}},
             {"message": {"role": "assistant", "content": "mundo."}},
         ]
-        with patch("cerebro.ollama.chat", return_value=iter(chunks_esperados)):
+        with patch("jinxas.cerebro.ollama.chat", return_value=iter(chunks_esperados)):
             resultado = list(cerebro.procesar_pensamiento_stream([{"role": "user", "content": "test"}]))
         assert resultado == chunks_esperados
 
     def test_stream_error_emite_chunk_error(self):
         """Si ollama lanza excepción, emite un chunk con _error=True."""
-        import cerebro
-        with patch("cerebro.ollama.chat", side_effect=RuntimeError("Ollama caído")):
+        with patch("jinxas.cerebro.ollama.chat", side_effect=RuntimeError("Ollama caído")):
             chunks = list(cerebro.procesar_pensamiento_stream([{"role": "user", "content": "test"}]))
         assert len(chunks) == 1
         assert chunks[0].get("_error") is True
@@ -237,10 +244,6 @@ class TestEjecutarTurnoStreaming:
         que el generador en vivo de _generador_texto se ejecute y partes_texto
         quede relleno (igual que lo haría la función real, sin TTS).
         """
-        from main import ejecutar_turno_streaming
-        from metricas import CronometroTurno
-        import time
-
         chunks = [
             self._make_chunk("Hola mundo. "),
             self._make_chunk("Todo bien."),
@@ -256,9 +259,9 @@ class TestEjecutarTurnoStreaming:
             for _ in frases_iter:  # Agotar el generador para rellenar partes_texto
                 pass
 
-        with patch("main.procesar_pensamiento_stream", return_value=iter(chunks)), \
-             patch("main.reproducir_frases_streaming", side_effect=_rfs_consume) as mock_rfs, \
-             patch("main.config.ATAJOS", False):
+        with patch("jinxas.__main__.procesar_pensamiento_stream", return_value=iter(chunks)), \
+             patch("jinxas.__main__.reproducir_frases_streaming", side_effect=_rfs_consume) as mock_rfs, \
+             patch("jinxas.__main__.config.ATAJOS", False):
             _ = ejecutar_turno_streaming("hola", contexto, tiempos, cronometro)
 
         # La función de TTS debe haberse llamado
@@ -275,10 +278,6 @@ class TestEjecutarTurnoStreaming:
         Verifica que ejecutar_herramienta se llama y reproducir_frases_streaming
         solo se invoca en la ronda final, no durante la herramienta.
         """
-        from main import ejecutar_turno_streaming
-        from metricas import CronometroTurno
-        import time
-
         tc_fake = [{"function": {"name": "obtener_estado_sistema", "arguments": {}}}]
         # Ronda 1: tool_calls
         chunks_ronda1 = [self._make_chunk("", tool_calls=tc_fake)]
@@ -293,10 +292,10 @@ class TestEjecutarTurnoStreaming:
         cronometro.t_inicio_turno = time.perf_counter()
         cronometro.marcar_fin_usuario()
 
-        with patch("main.procesar_pensamiento_stream", side_effect=lambda ctx: next(iter_calls)), \
-             patch("main.reproducir_frases_streaming") as mock_rfs, \
-             patch("main.ejecutar_herramienta", return_value="CPU: 10%") as mock_tool, \
-             patch("main.config.ATAJOS", False):
+        with patch("jinxas.__main__.procesar_pensamiento_stream", side_effect=lambda ctx: next(iter_calls)), \
+             patch("jinxas.__main__.reproducir_frases_streaming") as mock_rfs, \
+             patch("jinxas.__main__.ejecutar_herramienta", return_value="CPU: 10%") as mock_tool, \
+             patch("jinxas.__main__.config.ATAJOS", False):
             texto = ejecutar_turno_streaming("estado", contexto, tiempos, cronometro)
 
         # La herramienta debe haberse ejecutado exactamente 1 vez

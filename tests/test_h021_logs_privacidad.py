@@ -24,9 +24,11 @@ def test_escuchar_y_transcribir_no_expone_texto_en_info(caplog, monkeypatch):
 
     fake_audio = MagicMock()
     fake_audio.get_raw_data.return_value = b"\x00" * 3200
+    fake_rec = MagicMock()
+    fake_rec.listen.return_value = fake_audio
 
     with caplog.at_level(logging.INFO), \
-         patch.object(percepcion._RECOGNIZER, "listen", return_value=fake_audio), \
+         patch.object(percepcion, "_obtener_reconocedor_comandos", return_value=fake_rec), \
          patch("speech_recognition.Microphone"):
 
         resultado = percepcion.escuchar_y_transcribir(modelo=fake_model)
@@ -50,9 +52,11 @@ def test_escuchar_y_transcribir_registra_texto_en_debug(caplog, monkeypatch):
 
     fake_audio = MagicMock()
     fake_audio.get_raw_data.return_value = b"\x00" * 3200
+    fake_rec = MagicMock()
+    fake_rec.listen.return_value = fake_audio
 
     with caplog.at_level(logging.DEBUG), \
-         patch.object(percepcion._RECOGNIZER, "listen", return_value=fake_audio), \
+         patch.object(percepcion, "_obtener_reconocedor_comandos", return_value=fake_rec), \
          patch("speech_recognition.Microphone"):
 
         resultado = percepcion.escuchar_y_transcribir(modelo=fake_model)
@@ -62,11 +66,29 @@ def test_escuchar_y_transcribir_registra_texto_en_debug(caplog, monkeypatch):
         assert texto_privado in caplog.text
 
 
-def test_wakeword_log_no_expone_texto_en_info(caplog):
-    """La detección de wakeword no expone el texto detectado en nivel INFO."""
-    with caplog.at_level(logging.INFO):
-        logging.info("¡Palabra de activación detectada con éxito!")
-        logging.debug("Palabra de activación detectada: '%s'", "jinx activar secreto")
+def test_wakeword_log_no_expone_texto_en_info(caplog, monkeypatch):
+    """esperar_palabra_activacion real no expone el texto detectado en nivel INFO y sí en DEBUG."""
+    frase_privada = "jinx activar secreto 4455"
+    fake_model = MagicMock()
+    fake_model.transcribe.return_value = {"text": frase_privada}
 
-        assert "jinx activar secreto" not in caplog.text
-        assert "¡Palabra de activación detectada con éxito!" in caplog.text
+    fake_audio = MagicMock()
+    fake_audio.get_raw_data.return_value = b"\x00" * 3200
+    fake_rec = MagicMock()
+    fake_rec.energy_threshold = 300.0
+    fake_rec.listen.return_value = fake_audio
+
+    monkeypatch.setattr(percepcion, "_MODELO_CENTINELA", fake_model)
+    monkeypatch.setattr(percepcion, "_RECOGNIZER", fake_rec)
+
+    with caplog.at_level(logging.INFO), patch("speech_recognition.Microphone"):
+        assert percepcion.esperar_palabra_activacion() is True
+
+    assert frase_privada not in caplog.text
+    assert "¡Palabra de activación detectada con éxito!" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG), patch("speech_recognition.Microphone"):
+        assert percepcion.esperar_palabra_activacion() is True
+
+    assert frase_privada in caplog.text

@@ -10,6 +10,29 @@ from jinxas.registro import REGISTRO
 # herramientas.py y memoria.py como única fuente de verdad (F4-06).
 ESQUEMAS_HERRAMIENTAS = [entrada["schema"] for entrada in REGISTRO.values()]
 
+
+def _esquemas_herramientas() -> list[dict]:
+    """Devuelve los esquemas activos desde REGISTRO (dinámico con respaldo de constante)."""
+    if REGISTRO:
+        return [entrada["schema"] for entrada in REGISTRO.values()]
+    return ESQUEMAS_HERRAMIENTAS
+
+
+def configurar_timeout_ollama(timeout_lectura: float | None = None) -> None:
+    """Aplica timeout HTTP explícito al cliente por defecto de Ollama sin romper mocks."""
+    cliente_default = getattr(ollama, "_client", None)
+    cliente_http = getattr(cliente_default, "_client", None)
+    if cliente_http is None or not hasattr(cliente_http, "timeout"):
+        return
+    try:
+        import httpx
+        if isinstance(cliente_http, httpx.Client):
+            lectura = timeout_lectura if timeout_lectura is not None else getattr(config, "OLLAMA_TIMEOUT_SEG", 60.0)
+            conexion = getattr(config, "OLLAMA_CONNECT_TIMEOUT_SEG", 5.0)
+            cliente_http.timeout = httpx.Timeout(connect=conexion, read=lectura, write=10.0, pool=5.0)
+    except Exception as exc:
+        logging.debug("No se pudo configurar timeout HTTP de Ollama: %s", exc)
+
 # Alias para que cerebro.py pueda seguir importando MAPA_APLICACIONES
 MAPA_APLICACIONES = herramientas.MAPA_APLICACIONES
 
@@ -27,7 +50,7 @@ def _mensaje_a_dict(mensaje) -> dict:
         resultado["tool_calls"] = tool_calls
     return resultado
 
-def procesar_pensamiento(mensajes: list, modelo: str = MODELO_LLM, usar_tools: bool = True, **kwargs) -> dict:
+def procesar_pensamiento(mensajes: list, modelo: str | None = None, usar_tools: bool = True, **kwargs) -> dict:
     """
     Envía una lista de mensajes a Ollama con tool calling nativo
     y retorna el objeto completo del mensaje de respuesta.
@@ -35,11 +58,13 @@ def procesar_pensamiento(mensajes: list, modelo: str = MODELO_LLM, usar_tools: b
     """
     if "permitir_herramientas" in kwargs:
         usar_tools = kwargs["permitir_herramientas"]
+    modelo_activo = modelo or config.MODELO_LLM
+    configurar_timeout_ollama()
     try:
         response = ollama.chat(
-            model=modelo,
+            model=modelo_activo,
             messages=mensajes,
-            tools=ESQUEMAS_HERRAMIENTAS if usar_tools else None,
+            tools=_esquemas_herramientas() if usar_tools else None,
             options=config.LLM_OPCIONES,
             keep_alive=config.LLM_KEEP_ALIVE,
         )
@@ -75,7 +100,7 @@ def procesar_pensamiento(mensajes: list, modelo: str = MODELO_LLM, usar_tools: b
         }
 
 
-def procesar_pensamiento_stream(mensajes: list, modelo: str = MODELO_LLM, usar_tools: bool = True, **kwargs):
+def procesar_pensamiento_stream(mensajes: list, modelo: str | None = None, usar_tools: bool = True, **kwargs):
     """
     Versión streaming de procesar_pensamiento (F2-02).
     Llama a ollama.chat con stream=True y emite los chunks del generador
@@ -95,11 +120,13 @@ def procesar_pensamiento_stream(mensajes: list, modelo: str = MODELO_LLM, usar_t
     """
     if "permitir_herramientas" in kwargs:
         usar_tools = kwargs["permitir_herramientas"]
+    modelo_activo = modelo or config.MODELO_LLM
+    configurar_timeout_ollama()
     try:
         for chunk in ollama.chat(
-            model=modelo,
+            model=modelo_activo,
             messages=mensajes,
-            tools=ESQUEMAS_HERRAMIENTAS if usar_tools else None,
+            tools=_esquemas_herramientas() if usar_tools else None,
             options=config.LLM_OPCIONES,
             keep_alive=config.LLM_KEEP_ALIVE,
             stream=True,
@@ -108,7 +135,7 @@ def procesar_pensamiento_stream(mensajes: list, modelo: str = MODELO_LLM, usar_t
                 ec = chunk.get("eval_count") or 0
                 ed = chunk.get("eval_duration") or 0
                 pec = chunk.get("prompt_eval_count") or 0
-                chunk_out = chunk
+                chunk_out = dict(chunk)
             else:
                 ec = getattr(chunk, "eval_count", 0) or 0
                 ed = getattr(chunk, "eval_duration", 0) or 0

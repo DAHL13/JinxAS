@@ -4,9 +4,9 @@ from jinxas import config
 from jinxas.comandos import normalizar
 
 REGLAS = [
-    (re.compile(r"^(como esta la ram|estado del sistema)$"), "obtener_estado_sistema", lambda m: {}),
-    (re.compile(r"^(que temperatura tiene|como esta la temperatura)$"), "obtener_temperatura", lambda m: {}),
-    (re.compile(r"^(que hora es|dime la hora|que dia es|que dia es hoy|fecha y hora|que fecha es)$"), "obtener_fecha_hora", lambda m: {}),
+    (re.compile(r"^(como esta la ram|estado del sistema)$"), "obtener_estado_sistema", lambda _m: {}),
+    (re.compile(r"^(que temperatura tiene|como esta la temperatura)$"), "obtener_temperatura", lambda _m: {}),
+    (re.compile(r"^(que hora es|dime la hora|que dia es|que dia es hoy|fecha y hora|que fecha es)$"), "obtener_fecha_hora", lambda _m: {}),
 ]
 
 _PATRON_ABRIR = re.compile(r"^abre (?:el |la |los |las )?(?P<app>.+)$")

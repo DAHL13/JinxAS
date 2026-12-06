@@ -7,21 +7,17 @@ Esta guía contiene soluciones prácticas y comandos exactos para diagnosticar y
 ## 1. 🎤 Fallo al Instalar PyAudio en Windows
 
 ### Causa
-PyAudio requiere cabeceras de `portaudio.h`. Si tu sistema no cuenta con las herramientas de compilación de Microsoft Visual C++ instaladas, `pip install pyaudio` fallará al compilar el paquete desde el código fuente.
+PyAudio requiere cabeceras de `portaudio.h` si `pip` intenta compilarlo desde código fuente en lugar de usar un *wheel* precompilado.
 
 ### Solución
-Instala las ruedas (*wheels*) precompiladas oficiales para Windows (64 bits):
+Instala directamente las ruedas (*wheels*) oficiales precompiladas desde PyPI para Python 3.12 (Windows 64 bits):
 
 ```powershell
-# Opción A (Recomendada): Usar pipwin para instalar la rueda oficial de Windows
-python -m pip install pipwin
-pipwin install pyaudio
-
-# Opción B: Si usas Python 3.12, instala directamente la rueda compilada
-python -m pip install PyAudio>=0.2.14
+python -m pip install --upgrade pip
+python -m pip install --only-binary=:all: "PyAudio>=0.2.14"
 ```
 
-Si continúas experimentando problemas, descarga la rueda `.whl` correspondiente a tu versión de Python (por ejemplo `PyAudio-0.2.14-cp312-cp312-win_amd64.whl`) e instálala con:
+Si tu red corporativa bloquea descargas directas, descarga manualmente el archivo `.whl` oficial (por ejemplo `PyAudio-0.2.14-cp312-cp312-win_amd64.whl`) desde PyPI e instálalo con:
 ```powershell
 pip install .\ruta\al\archivo.whl
 ```
@@ -73,14 +69,14 @@ El servicio daemon de Ollama no está ejecutándose en segundo plano, o el model
    ```powershell
    ollama list
    ```
-   Asegúrate de que `qwen2.5:3b` aparezca listado.
+   Asegúrate de que `qwen2.5:3b` aparezca listado con esa etiqueta exacta.
 
 ---
 
 ## 4. 🦻 Centinela no Detecta Wake Word ("Jinx")
 
 ### Síntomas
-La consola muestra `Esperando palabra de activación 'Jinx'...'`, pero al hablar el sistema no responde ni cambia de estado.
+La consola muestra `Esperando palabra de activación 'Jinx'...`, pero al hablar el sistema no responde ni cambia de estado.
 
 ### Solución
 1. **Verificar micrófono predeterminado en Windows:**
@@ -89,17 +85,17 @@ La consola muestra `Esperando palabra de activación 'Jinx'...'`, pero al hablar
    - Verifica que la barra de volumen de entrada se mueva por encima del 50% al hablar.
 
 2. **Calibración de Ruido Ambiental:**
-   - Durante los primeros 2 segundos de arranque, Jinx calibra el umbral de energía (`energy_threshold`). Guarda silencio durante este breve intervalo inicial.
+   - Durante el **primer segundo** de arranque (y automáticamente cada 5 minutos de sesión), Jinx calibra el umbral de energía (`energy_threshold`, `duration=1`) y lo comparte con el reconocedor de comandos. Guarda silencio durante ese breve intervalo inicial.
 
 3. **Pronunciación y Variantes Fonéticas:**
-   - El centinela evalúa fonéticamente variantes como `"jinx"`, `"jinks"`, `"sphinx"`. Pronuncia de forma clara y pausada: *"Jinx"*.
+   - El centinela evalúa fonéticamente variantes como `"jinx"`, `"jinks"`, `"jinxs"`, `"sphinx"` (ignorando signos de puntuación). Pronuncia de forma clara y pausada: *"Jinx"*.
 
 ---
 
-## 5. 🔇 Síntesis de Voz sin Audio
+## 5. 🔇 Síntesis de Voz sin Audio o Voz Robótica (SAPI5)
 
 ### Causa
-`edge-tts` requiere conexión saliente a internet hacia los servidores de voz neuronal de Microsoft, o el mezclador de audio de `pygame` tiene el canal silenciado o en conflicto.
+`edge-tts` requiere conexión saliente a internet hacia los servidores de voz neuronal de Microsoft. Cuando falla o no hay red, JinxAS cambia automáticamente al respaldo offline **Windows SAPI5 (`System.Speech`)** (voz del sistema), y si tampoco hay salida de audio puede deberse al mezclador `pygame` o al volumen del sistema.
 
 ### Solución
 1. **Comprobar salida de audio:**
@@ -112,12 +108,26 @@ La consola muestra `Esperando palabra de activación 'Jinx'...'`, pero al hablar
      ```
    - Si genera el archivo `prueba.mp3`, Edge-TTS funciona con normalidad.
 
-3. **Desbloqueo de Pygame Mixer:**
+3. **Comprobar respaldo offline SAPI5:**
+   - Si trabajas sin conexión, Windows usa automáticamente la primera voz instalada en español (`es-*`). Puedes instalar voces en español desde **Configuración > Hora e idioma > Voz**.
+
+4. **Desbloqueo de Pygame Mixer:**
    - Si otra aplicación (como un DAW o juego) bloqueó el dispositivo WASAPI en modo exclusivo, ciérrala y reinicia Jinx.
 
 ---
 
-## 6. ⏳ Primer Arranque Lento
+## 6. ⚡ Activar Streaming de Respuestas en Vivo
+
+Por defecto `STREAMING` está desactivado (`False`) para priorizar estabilidad. Para reducir el *Time to First Audio* (TTFA) reproduciendo cada frase conforme Ollama la genera, activa la variable de entorno antes de arrancar:
+
+```powershell
+$env:JINX_STREAMING = "1"
+python -m jinxas
+```
+
+---
+
+## 7. ⏳ Primer Arranque Lento
 
 ### Causa
 Durante el primer inicio absoluto, las librerías descargan y guardan en caché los pesos de los modelos locales:
@@ -127,4 +137,4 @@ Durante el primer inicio absoluto, las librerías descargan y guardan en caché 
 
 ### Diagnóstico y Solución
 - Esta demora inicial de descarga **ocurre únicamente una vez**.
-- En arranques posteriores, Whisper, Ollama y el RAG se cargan desde disco y funcionan sin conexión. El TTS (Edge-TTS) y el clima (wttr.in) siguen necesitando internet.
+- En arranques posteriores, Whisper, Ollama, RAG y el respaldo vocal SAPI5 operan completamente en local (además las frases fijas del sistema como *"Dime"* quedan cacheadas en `.jinx_cache/tts_frases/`). Edge-TTS y `wttr.in` siguen requiriendo internet cuando se utilizan.

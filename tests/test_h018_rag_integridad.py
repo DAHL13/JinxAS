@@ -52,7 +52,7 @@ def test_fallo_write_index_no_escribe_manifiesto(env_rag):
     faiss_mod = env_rag["faiss"]
 
     _crear_nota(vault, "nota_fail.md", "# Falla\nTexto.")
-    faiss_mod.write_index.side_effect = IOError("Disco lleno o permiso denegado")
+    faiss_mod.write_index.side_effect = OSError("Disco lleno o permiso denegado")
 
     manifiesto_path = Path(rag._ruta_manifiesto())
     if manifiesto_path.exists():

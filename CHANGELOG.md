@@ -3,6 +3,22 @@
 Todos los cambios notables en este proyecto serán documentados en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/) y se adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 
+## [0.5.5] - 2026-12-06
+### Añadido
+- **Orquestador dedicado (`jinxas/orquestador.py`):** Extrae y unifica el flujo de atajos, rondas de herramientas, cierre en límite de rondas y turnos clásicos/streaming, reduciendo la complejidad ciclomática de todo `jinxas/` a `CC <= 15`.
+- **Modo Demo de Portafolio desacoplado (`jinxas/demo.py`, `jinxas/ui/demo_portafolio.js`, `scripts/`, `docs/DEMO_PORTAFOLIO.md`):** Lanzamiento con `python -m jinxas --demo` sobre fondo oscuro con secuencia de 8 s y scripts de render/grabación sin rutas personales.
+- **Caché persistente de frases fijas TTS (`jinxas/voz.py`):** Guarda en `.jinx_cache/tts_frases/` clips de confirmación como `"Dime"`, `"Memoria reiniciada."` y `"Hasta luego."`, evitando latencia de red repetitiva.
+- **Variable de entorno `JINX_STREAMING` (`jinxas/config.py`):** Permite activar el modo streaming por frases sin editar código fuente.
+- **Suite de regresión integral (`tests/test_v055_auditoria.py`):** 31 pruebas nuevas cubriendo `AUD-01` a `AUD-12` (379 pruebas en verde, 85% de cobertura y cero `RuntimeWarning`).
+
+### Corregido
+- **Concurrencia UI/Voz (`jinxas/interfaz.py`, `jinxas/__main__.py`, `jinxas/demo.py`):** Eliminada la mutación cross-thread de `_contexto` en `ApiPanel.limpiar_memoria_ui()`, sincronización thread-safe (`RLock`) y replay de `_satelites` en `ControladorPanel`, guardia anti-reentrancia en `WebViewLogHandler`, cierre limpio de `pygame.mixer` (`cerrar_audio()`) y carga idempotente del modo demo.
+- **Integridad de RAG (`jinxas/memoria_rag.py`):** Lectura de archivos antes de `remove_ids` (evita desincronización FAISS/manifiesto ante errores de E/S), persistencia de `mtime` cuando SHA-1 no cambia, partición forzada (*hard-split*) para bloques sin puntuación, bloqueo del fallback posicional si existen IDs explícitos y rechazo de enlaces simbólicos fuera de `RUTA_VAULT`.
+- **Resiliencia Ollama y streaming (`jinxas/cerebro.py`, `jinxas/orquestador.py`, `jinxas/__main__.py`):** Timeouts HTTP explícitos sobre `httpx.Client` (`connect=5s`, `read=60s`), manejo de `_error` a mitad de stream sin contaminar historial ni ejecutar herramientas parciales, extracción de `tok_sec` en el primer chunk, desactivación de `usar_tools` en la ronda final, coincidencia exacta de modelos en `verificar_ollama()` y CLI estricta (`parse_args`).
+- **Seguridad y validación en bóveda y herramientas (`jinxas/memoria.py`, `jinxas/herramientas.py`, `jinxas/config.py`):** Bloqueo de *dotfiles* (`.md`, `.secreto`) y dispositivos `COM0`/`LPT0`, `os.makedirs` bajo `try/except`, rechazo de symlinks en `buscar_nota`, escape completo de `URL_CLIMA`, límite de 16 KB en `obtener_clima` y uso de `time.monotonic()` para TTL de caché.
+- **Rendimiento de voz, VAD y panel 16-bit (`jinxas/voz.py`, `jinxas/percepcion.py`, `jinxas/ui/panel.html`):** Cancelación cooperativa de audio mediante `evento_detener`, reutilización de `asyncio.Runner` en streaming, calibración única cada 5 min propagada a comandos, soporte de enlaces Markdown y listas/paréntesis en TTS, puntuación tolerada en wake word, caché por satélite y suspensión de `requestAnimationFrame` en `panel.html`.
+- **Privacidad, pruebas y CI (`scripts/`, `tests/conftest.py`, `pyproject.toml`, `.github/workflows/ci.yml`):** Eliminadas rutas personales hardcodeadas, retirado `sys.path` duplicado en `conftest.py`, corregidas pruebas tautológicas, endurecido Ruff (`E, F, W, B, UP, SIM` + `C901 <= 15`), `RuntimeWarning` como error en pytest y verificación automatizada de `.whl` y cobertura mínima (`>= 82%`) en CI.
+
 ## [0.5.4] - 2026-11-29
 ### Cambiado
 - **UI:** el panel SENTINEL se sustituye por el mini-widget Jinx (sprite 16-bit); contrato `window.jinxUI` y API pywebview conservados; panel anterior en `docs/legacy/panel_sentinel.html`.

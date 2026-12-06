@@ -79,7 +79,7 @@ def env_rag(tmp_path, monkeypatch):
             self.ntotal = 0
 
         def add_with_ids(self, vecs, ids):
-            for vec, id_ in zip(vecs, ids):
+            for vec, id_ in zip(vecs, ids, strict=False):
                 self._vectors[int(id_)] = vec.copy()
             self.ntotal = len(self._vectors)
 
@@ -107,15 +107,9 @@ def env_rag(tmp_path, monkeypatch):
     def make_index(*args, **kwargs):
         return FaissIndexMock()
 
-    orig_faiss_attrs = {
-        attr: getattr(faiss_mod, attr)
-        for attr in ("IndexFlatIP", "IndexFlatL2", "IndexIDMap2", "write_index", "read_index")
-        if hasattr(faiss_mod, attr)
-    }
-
-    faiss_mod.IndexFlatIP = MagicMock(side_effect=make_index)
-    faiss_mod.IndexFlatL2 = MagicMock(side_effect=make_index)
-    faiss_mod.IndexIDMap2 = MagicMock(side_effect=lambda inner: inner)
+    monkeypatch.setattr(faiss_mod, "IndexFlatIP", MagicMock(side_effect=make_index))
+    monkeypatch.setattr(faiss_mod, "IndexFlatL2", MagicMock(side_effect=make_index))
+    monkeypatch.setattr(faiss_mod, "IndexIDMap2", MagicMock(side_effect=lambda inner: inner))
 
     def fake_write_index(idx, path):
         with open(path, "wb") as f:
@@ -126,7 +120,7 @@ def env_rag(tmp_path, monkeypatch):
         ruta_man = os.path.join(os.path.dirname(path), "manifiesto.json")
         if os.path.exists(ruta_man):
             try:
-                with open(ruta_man, "r", encoding="utf-8") as f:
+                with open(ruta_man, encoding="utf-8") as f:
                     m = json.load(f)
                 esperados = sum(len(e.get("ids", [])) for k, e in m.items() if isinstance(e, dict))
                 idx.ntotal = esperados
@@ -134,11 +128,12 @@ def env_rag(tmp_path, monkeypatch):
                 pass
         return idx
 
-    faiss_mod.write_index = MagicMock(side_effect=fake_write_index)
-    faiss_mod.read_index = MagicMock(side_effect=fake_read_index)
+    monkeypatch.setattr(faiss_mod, "write_index", MagicMock(side_effect=fake_write_index))
+    monkeypatch.setattr(faiss_mod, "read_index", MagicMock(side_effect=fake_read_index))
 
     # ---- Recargar config con el vault temporal ---------------------------
-    import config
+    from jinxas import config, memoria_rag
+
     importlib.reload(config)
     monkeypatch.setattr(config, "RUTA_VAULT", str(vault))
     monkeypatch.setattr(config, "RUTA_CACHE", str(vault / ".jinx_cache"))
@@ -146,7 +141,6 @@ def env_rag(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "UMBRAL_SIMILITUD_RAG", 0.35)
 
     # ---- Recargar memoria_rag y resetear estado global ------------------
-    import memoria_rag
     importlib.reload(memoria_rag)
     monkeypatch.setattr(memoria_rag, "RUTA_VAULT", str(vault), raising=False)
 
@@ -173,8 +167,6 @@ def env_rag(tmp_path, monkeypatch):
     }
 
     # Restaurar
-    for attr, val in orig_faiss_attrs.items():
-        setattr(faiss_mod, attr, val)
     memoria_rag._indice = None
     memoria_rag._fragmentos = []
     memoria_rag._origenes = []
@@ -319,7 +311,7 @@ class TestIndexacionIncremental:
             mtime = os.path.getmtime(str(ruta_completa))
             # Reconstruir chunks del manifiesto
             titulo = ruta_rel.replace(".md", "")
-            with open(str(ruta_completa), "r", encoding="utf-8") as f:
+            with open(str(ruta_completa), encoding="utf-8") as f:
                 contenido = f.read()
             chunks = rag.dividir_en_chunks(contenido, titulo, max_chars=900)
             start_id = len(manifiesto) - 3  # aproximado
@@ -370,7 +362,7 @@ class TestIndexacionIncremental:
         h = hashlib.sha1()
         with open(str(ruta_b), "rb") as f:
             h.update(f.read())
-        with open(str(ruta_b), "r", encoding="utf-8") as f:
+        with open(str(ruta_b), encoding="utf-8") as f:
             cont_b = f.read()
         chunks_b = rag.dividir_en_chunks(cont_b, "nota_b", max_chars=900)
         manifiesto["nota_b.md"] = {
@@ -429,7 +421,7 @@ class TestIndexacionIncremental:
             h = hashlib.sha1()
             with open(str(ruta), "rb") as f:
                 h.update(f.read())
-            with open(str(ruta), "r", encoding="utf-8") as f:
+            with open(str(ruta), encoding="utf-8") as f:
                 cont = f.read()
             titulo = nombre.replace(".md", "")
             chunks = rag.dividir_en_chunks(cont, titulo, max_chars=900)
@@ -478,7 +470,7 @@ class TestConsistenciaGuardarNota:
         rag = env_rag["rag"]
 
         # Recargar memoria con el vault temporal
-        import memoria
+        from jinxas import memoria
         importlib.reload(memoria)
         monkeypatch.setattr(memoria, "RUTA_VAULT", str(vault))
         monkeypatch.setattr(memoria, "agregar_nota_al_indice", rag.agregar_nota_al_indice)
@@ -524,7 +516,7 @@ class TestConsistenciaGuardarNota:
         """Verifica que guardar_nota pasa la ruta completa a agregar_nota_al_indice."""
         vault = env_rag["vault"]
 
-        import memoria
+        from jinxas import memoria
         importlib.reload(memoria)
         monkeypatch.setattr(memoria, "RUTA_VAULT", str(vault))
 

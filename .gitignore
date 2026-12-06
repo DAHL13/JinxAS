@@ -13,6 +13,8 @@ build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 
 # Datos locales y cachés de Jinx
 .jinx_cache/
@@ -36,5 +38,7 @@ Thumbs.db
 *.faiss
 .cache/
 
-# Modelos descargados
+# Modelos descargados y exportaciones de portafolio
 models/
+modelos/
+portfolio-assets/

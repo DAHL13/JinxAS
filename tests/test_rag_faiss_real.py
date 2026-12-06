@@ -14,7 +14,7 @@ import pytest
 
 faiss = pytest.importorskip("faiss")
 
-from jinxas import config, memoria_rag
+from jinxas import config, memoria_rag  # noqa: E402
 
 
 class ModeloDeterminista:
@@ -94,7 +94,7 @@ def test_faiss_real_construccion_y_escritura_atomica(env_faiss_real):
     idx_real = faiss.read_index(str(idx_path))
     assert idx_real.ntotal == 2
 
-    with open(man_path, "r", encoding="utf-8") as f:
+    with open(man_path, encoding="utf-8") as f:
         man = json.load(f)
     assert man["nota1.md"]["size"] > 0
     assert "sha1" in man["nota1.md"]

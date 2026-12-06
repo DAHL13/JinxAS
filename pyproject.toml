@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinxas"
-version = "0.5.4"
+version = "0.5.5"
 description = "Asistente de voz local para PC con STT, LLM y RAG autónomos."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -33,6 +33,10 @@ dev = [
     "pytest-cov>=5.0.0",
     "ruff>=0.4.0",
     "bandit>=1.7.0",
+    "build>=1.2.0",
+]
+demo = [
+    "websockets>=13.0",
 ]
 
 [project.scripts]
@@ -42,7 +46,7 @@ jinx = "jinxas.__main__:main"
 include = ["jinxas*"]
 
 [tool.setuptools.package-data]
-jinxas = ["ui/*.html"]
+jinxas = ["ui/*.html", "ui/*.js"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
@@ -54,9 +58,7 @@ markers = [
 addopts = "-m 'not integration'"
 python_files = ["test_*.py"]
 filterwarnings = [
-    # edge_tts es un MagicMock/AsyncMock global; ignorar su corrutina sin await
-    "ignore::RuntimeWarning:unittest.mock",
-    "ignore:coroutine '.*' was never awaited:RuntimeWarning",
+    "error::RuntimeWarning",
 ]
 
 [tool.ruff]
@@ -64,5 +66,5 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W"]
-ignore = ["E501", "E402", "E701"]
+select = ["E", "F", "W", "B", "UP", "SIM"]
+ignore = ["E501"]

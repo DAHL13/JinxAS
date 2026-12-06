@@ -23,7 +23,9 @@ IDIOMA_WHISPER = "es"
 TIEMPO_MAXIMO_ESCUCHA = 8
 PHRASE_TIME_LIMIT = 8
 VOZ_TTS = "es-MX-DaliaNeural"
-RUTA_VAULT = os.environ.get("JINX_VAULT") or os.path.join(_BASE_DIR, "Boveda_Obsidian")
+RUTA_VAULT = os.path.abspath(
+    os.path.normpath(os.environ.get("JINX_VAULT") or os.path.join(_BASE_DIR, "Boveda_Obsidian"))
+)
 _hash_vault = hashlib.sha1(RUTA_VAULT.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
 RUTA_CACHE = os.environ.get("JINX_CACHE") or os.path.join(_BASE_DIR, ".jinx_cache", _hash_vault)
 TITULO_NOTA_MAX = 80
@@ -56,25 +58,28 @@ if not CIUDAD:
     _ruta_config_local = os.path.join(_BASE_DIR, "config_local.json")
     if os.path.isfile(_ruta_config_local):
         try:
-            with open(_ruta_config_local, "r", encoding="utf-8") as _f:
+            with open(_ruta_config_local, encoding="utf-8") as _f:
                 _data_local = json.load(_f)
-                CIUDAD = _data_local.get("ciudad") or _data_local.get("CIUDAD")
+                if isinstance(_data_local, dict):
+                    CIUDAD = _data_local.get("ciudad") or _data_local.get("CIUDAD")
         except Exception as _e:
             logging.warning("No se pudo cargar config_local.json: %s", _e)
 if not CIUDAD:
     CIUDAD = "Tehuacán"
 CIUDAD_POR_DEFECTO = CIUDAD
 
-URL_CLIMA = f"https://wttr.in/{quote(CIUDAD)}?format=%C+%t&lang=es"
+URL_CLIMA = f"https://wttr.in/{quote(CIUDAD, safe='')}?format=%C+%t&lang=es"
 
 MAX_RONDAS_TOOLS = 3
 MSG_LIMITE_RONDAS = "No pude completar la acción: se alcanzó el límite de pasos."
 MAX_CHARS_RESULTADO_TOOL = 3200
 
 ATAJOS = True
-STREAMING = False          # True → TTS por frases con menor TTFA (F2-02)
+STREAMING = os.environ.get("JINX_STREAMING", "0").strip().lower() in ("1", "true", "si", "sí", "yes")
 LLM_OPCIONES = {"temperature": 0.3, "num_ctx": 4096, "num_predict": 256}
 LLM_KEEP_ALIVE = "30m"
+OLLAMA_CONNECT_TIMEOUT_SEG = 5.0
+OLLAMA_TIMEOUT_SEG = 60.0
 
 PROMPT_INICIAL_WHISPER = (
     "Asistente de voz llamado Jinx. Comandos de código, programación, Python, consultas técnicas."

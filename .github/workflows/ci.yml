@@ -24,21 +24,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Validación de estilo y calidad con Ruff
+      - name: Validación de estilo, calidad y complejidad con Ruff
         run: |
-          ruff check .
+          ruff check jinxas tests scripts
+          ruff check --select C901 --config "lint.mccabe.max-complexity=15" jinxas
 
-      - name: Ejecutar suite de pruebas unitarias
+      - name: Ejecutar suite de pruebas unitarias con cobertura
         run: |
-          pytest -q -m "not integration"
+          pytest -q -m "not integration" --cov=jinxas --cov-fail-under=82
+
+      - name: Análisis estático de seguridad con Bandit
+        run: |
+          bandit -r jinxas scripts -ll
+
+      - name: Empaquetar y verificar wheel instalable
+        shell: pwsh
+        run: |
+          python -m build --wheel
+          python -c "import glob, zipfile; whl = sorted(glob.glob('dist/*.whl'))[-1]; names = set(zipfile.ZipFile(whl).namelist()); assert 'jinxas/ui/panel.html' in names and 'jinxas/ui/demo_portafolio.js' in names, names"
+          pip install --no-deps --force-reinstall (Get-ChildItem dist\*.whl | Select-Object -Last 1).FullName
+          python -c "import jinxas; assert jinxas.__version__"
 
       - name: Escaneo de vulnerabilidades con pip-audit
         continue-on-error: true
         run: |
-          pip install pip-audit
           pip-audit -r requirements.txt
-
-      - name: Análisis estático de seguridad con Bandit
-        run: |
-          pip install bandit
-          bandit -r jinxas -ll

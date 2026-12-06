@@ -14,20 +14,22 @@ Salida:
 """
 from __future__ import annotations
 import argparse
-import sys
-import os
 import json
+import os
+import sys
+
+import ollama
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _BASE_DIR not in sys.path:
     sys.path.insert(0, _BASE_DIR)
 
-from jinxas import config
-from jinxas.registro import REGISTRO
-import jinxas.herramientas  # Registra las 6 tools de sistema
-import jinxas.memoria       # Registra las 2 tools de notas
+import jinxas.herramientas  # noqa: E402 – Registra las 6 tools de sistema
+import jinxas.memoria  # noqa: E402 – Registra las 2 tools de notas
+from jinxas import config  # noqa: E402
+from jinxas.registro import REGISTRO  # noqa: E402
+
 _ = (jinxas.herramientas, jinxas.memoria)
-import ollama
 
 CASOS = [
     ("cuanto esta la RAM?",                   "obtener_estado_sistema", None),

@@ -63,8 +63,12 @@ def test_reproducir_voz_bloqueo_concurrente_sin_solape():
         with lock_test:
             en_seccion.pop()
 
-    with patch("jinxas.voz.asyncio.run"), \
-         patch("jinxas.voz.asyncio.wait_for"), \
+    def _cerrar_coro(coro, *args, **kwargs):
+        if hasattr(coro, "close"):
+            coro.close()
+
+    with patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+         patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
          patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
          patch("jinxas.voz.pygame.mixer.music") as mock_music, \
          patch("jinxas.voz.os.remove"):

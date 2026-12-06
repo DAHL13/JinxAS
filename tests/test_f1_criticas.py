@@ -1,18 +1,17 @@
 import json
 from unittest.mock import MagicMock, patch
-import config
-from config import configurar_utf8
-import memoria_rag
-from interfaz import ControladorPanel
-import cerebro
-from main import ejecutar_turno
-from percepcion import filtrar_transcripcion
+from jinxas import cerebro, config, memoria_rag, voz
+from jinxas.__main__ import FUNCIONES_DISPONIBLES, ejecutar_herramienta, ejecutar_turno
+from jinxas.config import configurar_utf8
+from jinxas.interfaz import ControladorPanel
+from jinxas.percepcion import filtrar_transcripcion
+from jinxas.voz import limpiar_para_tts, reproducir_voz
 
 
 def test_f1_06_asegurar_indice_inicializa_cuando_es_none():
     """F1-06: _asegurar_indice crea un IndexIDMap2(IndexFlatIP) si _indice es None (F3-01)."""
     memoria_rag._indice = None
-    with patch("memoria_rag._obtener_modelo") as mock_modelo, \
+    with patch("jinxas.memoria_rag._obtener_modelo") as mock_modelo, \
          patch("faiss.IndexFlatIP") as mock_faiss_ip, \
          patch("faiss.IndexIDMap2") as mock_idmap2:
         mock_modelo.return_value.get_sentence_embedding_dimension.return_value = 384
@@ -27,8 +26,8 @@ def test_f1_06_asegurar_indice_inicializa_cuando_es_none():
 
 def test_f1_06_agregar_nota_llama_asegurar_indice():
     """F1-06: agregar_nota_al_indice invoca _asegurar_indice antes de reindexar."""
-    with patch("memoria_rag._asegurar_indice") as mock_asegurar, \
-         patch("memoria_rag.construir_indice") as mock_construir:
+    with patch("jinxas.memoria_rag._asegurar_indice") as mock_asegurar, \
+         patch("jinxas.memoria_rag.construir_indice") as mock_construir:
         memoria_rag.agregar_nota_al_indice("nota.md", "contenido")
         mock_asegurar.assert_called_once()
         mock_construir.assert_called_once()
@@ -78,7 +77,7 @@ def test_actualizar_tiempos_sin_ventana_no_falla():
 
 def test_f1_09_cerebro_error_ollama_retorna_dict_error():
     """F1-09: procesar_pensamiento maneja silenciosamente fallos de Ollama retornando dict con _error."""
-    with patch("cerebro.ollama.chat", side_effect=RuntimeError("Ollama daemon down")):
+    with patch("jinxas.cerebro.ollama.chat", side_effect=RuntimeError("Ollama daemon down")):
         res = cerebro.procesar_pensamiento([{"role": "user", "content": "hola"}])
         assert res.get("_error") is True
         assert res.get("role") == "assistant"
@@ -98,7 +97,7 @@ def test_f1_09_ejecutar_turno_no_guarda_error_en_contexto():
     ]
     contexto = list(contexto_original)
 
-    with patch("main.procesar_pensamiento", return_value=dict_error):
+    with patch("jinxas.__main__.procesar_pensamiento", return_value=dict_error):
         texto_final = ejecutar_turno(contexto)
         assert texto_final == dict_error["content"]
         assert len(contexto) == 2
@@ -114,7 +113,6 @@ def test_f1_14_configurar_utf8_ejecuta_sin_error():
 
 def test_f1_08_f1_11_multiples_rondas_y_tool_name():
     """F1-08 y F1-11: Soporte de rondas múltiples de herramientas y clave tool_name."""
-    from main import ejecutar_turno
 
     # Simulamos 2 rondas de tool calls seguidas de respuesta final
     resp_ronda_1 = {
@@ -136,8 +134,8 @@ def test_f1_08_f1_11_multiples_rondas_y_tool_name():
 
     contexto = [{"role": "user", "content": "¿Cómo está el clima y el sistema?"}]
 
-    with patch("main.procesar_pensamiento", side_effect=[resp_ronda_1, resp_ronda_2, resp_final]), \
-         patch("main.ejecutar_herramienta", side_effect=["Clima: 22C", "CPU: 15%"]):
+    with patch("jinxas.__main__.procesar_pensamiento", side_effect=[resp_ronda_1, resp_ronda_2, resp_final]), \
+         patch("jinxas.__main__.ejecutar_herramienta", side_effect=["Clima: 22C", "CPU: 15%"]):
         texto = ejecutar_turno(contexto)
         assert texto == resp_final["content"]
 
@@ -155,7 +153,6 @@ def test_f1_08_f1_11_multiples_rondas_y_tool_name():
 
 def test_ejecutar_herramienta_manejo_errores():
     """Verifica respuestas de error seguras en ejecutar_herramienta."""
-    from main import ejecutar_herramienta, FUNCIONES_DISPONIBLES
 
     # Herramienta no permitida
     res = ejecutar_herramienta("herramienta_inexistente", {})
@@ -176,7 +173,6 @@ def test_ejecutar_herramienta_manejo_errores():
 
 def test_f1_12_limpiar_para_tts():
     """F1-12: limpiar_para_tts elimina URLs, emojis y markdown."""
-    from voz import limpiar_para_tts
 
     # Entrada con URLs, emojis y markdown variado
     entrada = (
@@ -203,11 +199,8 @@ def test_f1_12_limpiar_para_tts():
 
 def test_f1_13_reproducir_voz_resiliencia_sin_red():
     """F1-13: reproducir_voz no colapsa si edge_tts falla por desconexión."""
-    from voz import reproducir_voz
-    import voz
-
     with patch.object(voz, "_generar_audio_edge", side_effect=TimeoutError("No internet")), \
-         patch("voz.pygame.mixer.music.unload") as mock_unload:
+         patch("jinxas.voz.pygame.mixer.music.unload") as mock_unload:
         # No debe lanzar excepción
         reproducir_voz("Prueba de audio sin red")
         # El bloque finally debe descargar mixer para liberar archivos

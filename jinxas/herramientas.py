@@ -36,7 +36,7 @@ def obtener_estado_sistema() -> str:
         usada_gb = ram.used / (1024 ** 3)
         total_gb = ram.total / (1024 ** 3)
 
-        unidad = os.environ.get("SystemDrive", "C:") + "\\"
+        unidad = (os.environ.get("SYSTEMDRIVE", "C:") + "\\") if sys.platform == "win32" else "/"
         disco = psutil.disk_usage(unidad)
 
         return f"CPU {cpu}%, RAM {ram.percent}% ({usada_gb:.1f} de {total_gb:.1f} GB usados), disco {disco.percent}%."
@@ -78,6 +78,7 @@ def obtener_temperatura() -> str:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode == 0 and result.stdout.strip():
@@ -120,6 +121,8 @@ def abrir_aplicacion(nombre_app: str = "", app_name: str = "") -> str:
     tipo, _, objetivo = destino.partition(":")
     try:
         if tipo in ("uri", "app"):
+            if not hasattr(os, "startfile"):
+                return f"No puedo abrir {app} en esta plataforma."
             os.startfile(objetivo)
         else:
             ruta = shutil.which(objetivo)
@@ -145,18 +148,21 @@ def obtener_clima() -> str:
     global _cache_clima
     with _lock_clima:
         ts, texto = _cache_clima
-        if texto and time.time() - ts < 600:
+        if texto and time.monotonic() - ts < 600:
             return texto
     try:
         url = config.URL_CLIMA
         respuesta = requests.get(url, headers={"User-Agent": "JinxAS/1.0"}, timeout=5)
         if respuesta.status_code == 200:
-            resultado = respuesta.text.strip()
+            cuerpo = respuesta.text
+            if not isinstance(cuerpo, str) or len(cuerpo) > 16384:
+                return "Error: No se pudo obtener el clima en este momento."
+            resultado = cuerpo.strip()
             texto_lower = resultado.lower()
             if not resultado or "unknown location" in texto_lower or "404" in resultado:
                 return "Error: No se pudo obtener el clima en este momento."
             with _lock_clima:
-                _cache_clima = (time.time(), resultado)
+                _cache_clima = (time.monotonic(), resultado)
             return resultado
         return "Error: No se pudo obtener el clima en este momento."
     except Exception as e:

@@ -1,5 +1,5 @@
 import pytest
-from comandos import es_comando, COMANDOS_SALIDA, COMANDOS_REINICIO
+from jinxas.comandos import es_comando, COMANDOS_SALIDA, COMANDOS_REINICIO
 
 
 # ── Casos que SÍ deben disparar el apagado ───────────────────────────────────

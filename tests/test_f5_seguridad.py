@@ -5,19 +5,11 @@ Pruebas unitarias para F5-03 (Proteccion contra contenido no confiable)
 y F5-04 (Logs sin contenido privado).
 """
 import logging
-import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-# -- Mocks de modulos pesados -------------------------------------------------
-for _m in (
-    "psutil", "requests", "faiss", "sentence_transformers",
-    "thefuzz", "thefuzz.fuzz", "webview", "pygame", "edge_tts",
-    "ollama", "speech_recognition", "whisper",
-):
-    sys.modules.setdefault(_m, MagicMock())
-
+from jinxas import __main__ as main_module
 from jinxas import config
-from jinxas.__main__ import envolver_resultado_tool, confirmar_accion
+from jinxas.__main__ import confirmar_accion, envolver_resultado_tool
 
 
 # =============================================================================
@@ -92,15 +84,15 @@ class TestConfirmarAccion:
     """Prueba confirmar_accion con mocks de reproducir_voz y escuchar_y_transcribir."""
 
     def _run(self, respuesta_usuario: str) -> bool:
-        with patch("main.reproducir_voz"), \
-             patch("main.escuchar_y_transcribir", return_value=respuesta_usuario):
+        with patch("jinxas.__main__.reproducir_voz"), \
+             patch("jinxas.__main__.escuchar_y_transcribir", return_value=respuesta_usuario):
             return confirmar_accion("Confirmas la accion?")
 
     def test_si_devuelve_true(self):
         assert self._run("si") is True
 
     def test_si_con_tilde_devuelve_true(self):
-        assert self._run("si") is True
+        assert self._run("sí") is True
 
     def test_claro_devuelve_true(self):
         assert self._run("claro") is True
@@ -121,100 +113,63 @@ class TestConfirmarAccion:
         assert self._run("cancelar") is False
 
     def test_silencio_devuelve_false(self):
-        with patch("main.reproducir_voz"), \
-             patch("main.escuchar_y_transcribir", return_value=None):
+        with patch("jinxas.__main__.reproducir_voz"), \
+             patch("jinxas.__main__.escuchar_y_transcribir", return_value=None):
             assert confirmar_accion("Confirmas?") is False
 
     def test_respuesta_vacia_devuelve_false(self):
         assert self._run("") is False
 
     def test_excepcion_escucha_devuelve_false(self):
-        with patch("main.reproducir_voz"), \
-             patch("main.escuchar_y_transcribir", side_effect=RuntimeError("microfono roto")):
+        with patch("jinxas.__main__.reproducir_voz"), \
+             patch("jinxas.__main__.escuchar_y_transcribir", side_effect=RuntimeError("microfono roto")):
             assert confirmar_accion("Confirmas?") is False
 
 
 # =============================================================================
-# F5-04: Sanitizacion de logs — nivel INFO no debe incluir contenido crudo
+# F5-04: Sanitizacion de logs — ejecuta código productivo real (ejecutar_turno)
 # =============================================================================
 
 class TestSanitizacionLogs:
-    """Verifica que a nivel INFO los logs NO contienen el contenido de herramientas
-    pero SI contienen el nombre y la longitud del resultado."""
+    """Verifica con ejecutar_turno() real que en INFO no se filtra el contenido de herramientas."""
 
     CONTENIDO_NOTA = "SECRETO_PRIVADO_12345: Esta es la nota confidencial del usuario."
 
-    def _capturar_logs_info(self, nombre_tool: str, resultado_tool: str) -> list[str]:
-        """Simula el log que emite main.py al despachar una herramienta."""
-        records: list[str] = []
+    def _ejecutar_turno_con_tool(self, caplog, nivel: int, nombre_tool: str, resultado_tool: str) -> list[str]:
+        contexto = [
+            {"role": "system", "content": config.SYSTEM_PROMPT},
+            {"role": "user", "content": "busca mi nota privada"},
+        ]
+        resp_tool = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": nombre_tool, "arguments": {"palabra_clave": "secreto"}}}],
+        }
+        resp_final = {"role": "assistant", "content": "Listo, la revisé."}
 
-        class _Captura(logging.Handler):
-            def emit(self, record):
-                if record.levelno == logging.INFO:
-                    records.append(self.format(record))
+        with caplog.at_level(nivel), \
+             patch.object(config, "ATAJOS", False), \
+             patch.object(main_module, "procesar_pensamiento", side_effect=[resp_tool, resp_final]), \
+             patch.object(main_module, "ejecutar_herramienta", return_value=resultado_tool):
+            main_module.ejecutar_turno(contexto)
 
-        captura = _Captura()
-        captura.setLevel(logging.INFO)
-        logger = logging.getLogger()
-        nivel_previo = logger.level
-        # Forzar INFO porque pytest puede haber dejado el root logger en WARNING
-        if logger.level == logging.NOTSET or logger.level > logging.INFO:
-            logger.setLevel(logging.INFO)
-        logger.addHandler(captura)
-        try:
-            logging.info(
-                "[TOOL] %s ejecutada exitosamente (%d caracteres)",
-                nombre_tool,
-                len(resultado_tool),
-            )
-            logging.debug("[TOOL_DEBUG] %s -> %s", nombre_tool, resultado_tool)
-        finally:
-            logger.removeHandler(captura)
-            logger.setLevel(nivel_previo)
-        return records
+        return [r.getMessage() for r in caplog.records if r.levelno == nivel]
 
-    def test_info_no_contiene_contenido_crudo(self):
-        """El nivel INFO no debe revelar el texto de la nota."""
-        logs = self._capturar_logs_info("buscar_nota", self.CONTENIDO_NOTA)
+    def test_info_no_contiene_contenido_crudo(self, caplog):
+        logs = self._ejecutar_turno_con_tool(caplog, logging.INFO, "buscar_nota", self.CONTENIDO_NOTA)
+        assert logs, "Se esperaban registros INFO del despacho real de herramienta"
         for linea in logs:
-            assert self.CONTENIDO_NOTA not in linea, (
-                f"Contenido privado filtrado en INFO: {linea!r}"
-            )
+            assert self.CONTENIDO_NOTA not in linea, f"Contenido privado filtrado en INFO: {linea!r}"
 
-    def test_info_contiene_nombre_herramienta(self):
-        """El nivel INFO debe registrar el nombre de la herramienta invocada."""
-        logs = self._capturar_logs_info("buscar_nota", self.CONTENIDO_NOTA)
+    def test_info_contiene_nombre_herramienta(self, caplog):
+        logs = self._ejecutar_turno_con_tool(caplog, logging.INFO, "buscar_nota", self.CONTENIDO_NOTA)
         assert any("buscar_nota" in log for log in logs), "Nombre de herramienta ausente en INFO"
 
-    def test_info_contiene_longitud(self):
-        """El nivel INFO debe registrar la longitud del resultado."""
-        logs = self._capturar_logs_info("buscar_nota", self.CONTENIDO_NOTA)
+    def test_info_contiene_longitud(self, caplog):
+        logs = self._ejecutar_turno_con_tool(caplog, logging.INFO, "buscar_nota", self.CONTENIDO_NOTA)
         longitud_str = str(len(self.CONTENIDO_NOTA))
-        assert any(longitud_str in log for log in logs), (
-            f"Longitud {longitud_str} ausente en logs INFO: {logs}"
-        )
+        assert any(longitud_str in log for log in logs), f"Longitud {longitud_str} ausente en logs INFO: {logs}"
 
-    def test_debug_contiene_contenido_completo(self):
-        """A nivel DEBUG (cuando esta activo) si debe aparecer el contenido completo."""
-        records_debug: list[str] = []
-
-        class _CapturaDebug(logging.Handler):
-            def emit(self, record):
-                if record.levelno == logging.DEBUG:
-                    records_debug.append(self.format(record))
-
-        captura = _CapturaDebug()
-        captura.setLevel(logging.DEBUG)
-        logger = logging.getLogger()
-        nivel_original = logger.level
-        logger.setLevel(logging.DEBUG)
-        logger.addHandler(captura)
-        try:
-            logging.debug("[TOOL_DEBUG] %s -> %s", "buscar_nota", self.CONTENIDO_NOTA)
-        finally:
-            logger.removeHandler(captura)
-            logger.setLevel(nivel_original)
-
-        assert any(self.CONTENIDO_NOTA in log for log in records_debug), (
-            "Contenido completo ausente en logs DEBUG"
-        )
+    def test_debug_contiene_contenido_completo(self, caplog):
+        logs_debug = self._ejecutar_turno_con_tool(caplog, logging.DEBUG, "buscar_nota", self.CONTENIDO_NOTA)
+        assert any(self.CONTENIDO_NOTA in log for log in logs_debug), "Contenido completo ausente en logs DEBUG"

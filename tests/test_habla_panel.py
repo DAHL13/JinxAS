@@ -56,10 +56,14 @@ def test_reproducir_voz_dispara_callbacks_habla_inicio_y_fin():
     def _fake_edge(texto, v, ruta):
         Path(ruta).write_bytes(b"MP3")
 
+    def _cerrar_coro(coro, *args, **kwargs):
+        if hasattr(coro, "close"):
+            coro.close()
+
     voz.establecer_callbacks_habla(_on_inicio, _on_fin)
     try:
-        with patch("jinxas.voz.asyncio.run"), \
-             patch("jinxas.voz.asyncio.wait_for"), \
+        with patch("jinxas.voz.asyncio.run", side_effect=_cerrar_coro), \
+             patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
              patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
              patch("jinxas.voz.pygame.mixer.music") as mock_music, \
              patch("jinxas.voz.os.remove"):
@@ -87,7 +91,7 @@ def test_reproducir_frases_streaming_dispara_callbacks_una_vez():
         lambda: eventos.append("fin"),
     )
     try:
-        with patch("jinxas.voz.asyncio.wait_for", side_effect=_fake_wait_for), \
+        with patch("jinxas.voz.asyncio.wait_for", new=_fake_wait_for), \
              patch("jinxas.voz.asyncio.run", side_effect=_fake_run), \
              patch("jinxas.voz.pygame.mixer.get_init", return_value=True), \
              patch("jinxas.voz.pygame.mixer.music") as mock_music, \

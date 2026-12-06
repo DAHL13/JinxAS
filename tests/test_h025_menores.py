@@ -83,7 +83,7 @@ def test_config_local_json_prioridad(tmp_path, monkeypatch):
     # Caso 1: Sin variable de entorno, toma config_local.json
     monkeypatch.delenv("JINX_CIUDAD", raising=False)
     # Re-evaluar lógica de carga
-    with open(archivo_json, "r", encoding="utf-8") as f:
+    with open(archivo_json, encoding="utf-8") as f:
         data = json.load(f)
     assert data.get("ciudad") == "Oaxaca"
 
@@ -101,7 +101,7 @@ def test_boton_repetir_en_panel_html():
         "ui",
         "panel.html",
     )
-    with open(ruta_panel, "r", encoding="utf-8") as f:
+    with open(ruta_panel, encoding="utf-8") as f:
         contenido = f.read()
 
     assert "<span>Repetir</span>" in contenido
@@ -114,7 +114,7 @@ def test_requirements_sin_python_levenshtein():
         config.os.path.dirname(config.os.path.dirname(config.os.path.abspath(__file__))),
         "requirements.txt",
     )
-    with open(ruta_req, "r", encoding="utf-8") as f:
+    with open(ruta_req, encoding="utf-8") as f:
         lineas = f.readlines()
 
     paquetes = [linea.strip().split("==")[0].lower() for linea in lineas if linea.strip()]

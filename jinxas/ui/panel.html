@@ -660,6 +660,95 @@
   .btn-eval.demo:hover {
     background: var(--color-primary-focus);
   }
+
+  /* 7. MODO PORTAFOLIO (FONDO NEUTRO OSCURO Y ENCUADRE LIMPIO) */
+  html.portfolio-demo,
+  body.portfolio-demo {
+    background: radial-gradient(circle at 50% 35%, #171a21 0%, #0e1015 68%, #090b0f 100%);
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body.portfolio-demo .page-wrap {
+    min-height: 100vh;
+    height: 100%;
+    padding: 20px;
+    justify-content: center;
+    align-items: center;
+  }
+
+  body.portfolio-demo .widget-shell {
+    padding: 16px 18px;
+    gap: 11px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+
+  body.portfolio-demo .evaluator-bar {
+    display: none !important;
+  }
+
+  /* Layout panorámico 16:9 (1280x720) para portafolio */
+  body.portfolio-demo.portfolio-wide .page-wrap {
+    padding: 24px 44px;
+  }
+
+  body.portfolio-demo.portfolio-wide .widget-shell {
+    width: min(1120px, 100%);
+    padding: 18px 22px;
+    display: grid;
+    grid-template-columns: 512px 1fr;
+    grid-template-rows: auto auto 206px 120px 150px;
+    grid-template-areas:
+      "brand    brand"
+      "hud      stepper"
+      "stage    telemetry"
+      "stage    logs"
+      "dialogue logs";
+    column-gap: 18px;
+    row-gap: 12px;
+    align-items: stretch;
+  }
+
+  body.portfolio-demo.portfolio-wide .brand-header {
+    grid-area: brand;
+    padding-bottom: 8px;
+  }
+
+  body.portfolio-demo.portfolio-wide .hud-row {
+    grid-area: hud;
+  }
+
+  body.portfolio-demo.portfolio-wide .ascii-stepper {
+    grid-area: stepper;
+    align-self: center;
+  }
+
+  body.portfolio-demo.portfolio-wide .stage-box {
+    grid-area: stage;
+    justify-content: space-between;
+  }
+
+  body.portfolio-demo.portfolio-wide .dialogue-box {
+    grid-area: dialogue;
+    justify-content: space-between;
+  }
+
+  body.portfolio-demo.portfolio-wide .telemetry-drawer {
+    grid-area: telemetry;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  body.portfolio-demo.portfolio-wide .logs-drawer {
+    grid-area: logs;
+    display: flex;
+  }
+
+  body.portfolio-demo.portfolio-wide .logs-body {
+    max-height: none;
+    height: 100%;
+    overflow: hidden;
+  }
 </style>
 </head>
 <body>
@@ -670,7 +759,7 @@
       <header class="brand-header">
         <div class="brand-title-group">
           <h1 class="brand-title">Jinx</h1>
-          <span class="brand-version">v0.5.4</span>
+          <span class="brand-version">v0.5.5</span>
         </div>
         <button id="btnFlush" class="btn-flush" type="button" title="Emergency Flush (Reiniciar memoria)">Flush</button>
       </header>
@@ -734,7 +823,7 @@
           <span class="tel-chip">TTFA: <b id="mTtfa">--</b></span>
         </div>
         <div id="configStrip" class="tel-config">
-          LLM: qwen2.5:7b | STT: small (es) | TTS: es-MX-DaliaNeural | Ciudad: Zaun
+          LLM: qwen2.5:3b | STT: small (es) | TTS: es-MX-DaliaNeural | Ciudad: Local
         </div>
         <div class="tel-sats">
           <div class="tel-sat-row"><span>[H1] Centinela</span><span id="satTxt1">Umbral SNR · Escucha pasiva</span></div>
@@ -762,7 +851,10 @@
     <section id="evaluatorBar" class="evaluator-bar" aria-label="Simulador de evaluación">
       <div class="eval-top">
         <span>Modo Evaluador (oculto en pywebview)</span>
-        <button id="btnDemoPipeline" class="btn-eval demo" type="button">▶ Demo Pipeline</button>
+        <div class="hud-btns">
+          <button id="btnDemoPortfolio" class="btn-eval" type="button">🎬 Demo 8s (Oscuro)</button>
+          <button id="btnDemoPipeline" class="btn-eval demo" type="button">▶ Demo Pipeline</button>
+        </div>
       </div>
       <div class="eval-grid">
         <button class="btn-eval" type="button" data-sim="1">1 Centinela</button>
@@ -819,6 +911,8 @@
     logsOpen: false,
     reducedMotion: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     pageHidden: document.hidden,
+    manualClock: false,
+    portfolioActive: false,
 
     // Micro-interacciones
     pokeUntil: 0,
@@ -843,12 +937,12 @@
     demoTimers: [],
 
     config: {
-      MODELO_LLM: 'qwen2.5:7b',
+      MODELO_LLM: 'qwen2.5:3b',
       MODELO_WHISPER: 'small',
       IDIOMA_WHISPER: 'es',
       VOZ_TTS: 'es-MX-DaliaNeural',
-      temperatura: 0.7,
-      ciudad: 'Zaun'
+      temperatura: 0.3,
+      ciudad: 'Local'
     },
 
     logs: []
@@ -903,6 +997,7 @@
 
   const evaluatorBar = document.getElementById('evaluatorBar');
   const btnDemoPipeline = document.getElementById('btnDemoPipeline');
+  const btnDemoPortfolio = document.getElementById('btnDemoPortfolio');
 
   /* =========================================================
      CANVAS SETUP (DPR-AWARE + IMAGE SMOOTHING OFF)
@@ -1011,7 +1106,7 @@
 
     // Respiración pixel-snapped + rebote vocal / poke
     let bobY = 0;
-    if (!state.reducedMotion) {
+    if (!state.reducedMotion || state.portfolioActive) {
       if (state.step === 4) {
         bobY = Math.round(Math.sin(t * 14) * 2);
       } else if (state.bounceUntil > t) {
@@ -1174,6 +1269,7 @@
   let simTime = 0;
   let lastTs = 0;
   let lastDrawTs = 0;
+  let animRafId = null;
 
   function currentTargetFps(nowSec) {
     const activeStep = state.step === 2 || state.step === 3 || state.step === 4;
@@ -1181,9 +1277,29 @@
     return (activeStep || activeFx) ? 30 : 10;
   }
 
+  function shouldRunAnimLoop() {
+    return !(state.pageHidden || state.paused || state.manualClock || (state.reducedMotion && !state.portfolioActive));
+  }
+
+  function stopAnimLoop() {
+    if (animRafId !== null) {
+      cancelAnimationFrame(animRafId);
+      animRafId = null;
+    }
+  }
+
+  function startAnimLoop() {
+    if (animRafId !== null || !shouldRunAnimLoop()) return;
+    lastTs = 0;
+    animRafId = requestAnimationFrame(tick);
+  }
+
   function tick(ts) {
-    requestAnimationFrame(tick);
-    if (state.pageHidden || state.paused || state.reducedMotion) return;
+    if (!shouldRunAnimLoop()) {
+      animRafId = null;
+      return;
+    }
+    animRafId = requestAnimationFrame(tick);
 
     if (!lastTs) lastTs = ts;
     const dt = Math.min(0.1, (ts - lastTs) / 1000);
@@ -1279,37 +1395,55 @@
   }
 
   const satCache = {
-    1: { titulo: 'Umbral SNR', desc: 'Escucha pasiva' },
-    2: { titulo: 'Whisper STT', desc: 'Esperando voz' },
-    3: { titulo: 'Contexto RAM', desc: 'FAISS en reposo' },
-    4: { titulo: 'Canal neural', desc: 'En espera' }
+    1: { 1: { titulo: 'Umbral SNR', desc: 'Escucha pasiva' } },
+    2: { 1: { titulo: 'Whisper STT', desc: 'Esperando voz' } },
+    3: { 1: { titulo: 'Contexto RAM', desc: 'FAISS en reposo' } },
+    4: { 1: { titulo: 'Canal neural', desc: 'En espera' } }
   };
+
+  function formatearSatelitesHub(hubMap) {
+    return Object.keys(hubMap)
+      .map(Number)
+      .sort((a, b) => a - b)
+      .map((k) => {
+        const entry = hubMap[k];
+        if (!entry || (!entry.titulo && !entry.desc)) return '';
+        return `${entry.titulo}${entry.desc ? ' · ' + entry.desc : ''}`;
+      })
+      .filter(Boolean)
+      .join(' | ');
+  }
 
   function actualizarSatelite(hub, sat, titulo, desc) {
     if (titulo == null && desc == null) return;
     const h = Number(hub);
-    const prev = satCache[h] || { titulo: '', desc: '' };
+    const s = Number(sat) || 1;
+    if (!satCache[h]) satCache[h] = {};
+    const prev = satCache[h][s] || { titulo: '', desc: '' };
     const nextTitulo = titulo != null ? String(titulo) : prev.titulo;
     const nextDesc = desc != null ? String(desc) : prev.desc;
-    satCache[h] = { titulo: nextTitulo, desc: nextDesc };
+    satCache[h][s] = { titulo: nextTitulo, desc: nextDesc };
 
-    const label = `${nextTitulo}${nextDesc ? ' · ' + nextDesc : ''}`;
-    if (h === 1) satTxt1.textContent = label;
-    if (h === 2) satTxt2.textContent = label;
+    const actualLabel = `${nextTitulo}${nextDesc ? ' · ' + nextDesc : ''}`;
+    const combinedLabel = formatearSatelitesHub(satCache[h]) || actualLabel;
+    if (h === 1) satTxt1.textContent = combinedLabel;
+    if (h === 2) satTxt2.textContent = combinedLabel;
     if (h === 3) {
-      satTxt3.textContent = label;
-      const lower = label.toLowerCase();
-      if (/(tool|herramienta|ejecutando|clima|archivo|comando)/.test(lower)) {
-        state.subMode = 'tool';
-      } else if (/(rag|faiss|obsidian|fragmento|buscando|memoria)/.test(lower)) {
+      satTxt3.textContent = combinedLabel;
+      const lower = actualLabel.toLowerCase();
+      if (/(ninguna activa|en reposo|chunks listos|fragmentos listos|bóveda no encontrada|contexto ram)/.test(lower)) {
+        state.subMode = 'none';
+      } else if (/(consultar_boveda|buscar_nota|rag|faiss|obsidian|buscando)/.test(lower)) {
         state.subMode = 'rag';
+      } else if (/(tool|herramienta|ejecutando|clima|archivo|comando)/.test(lower)) {
+        state.subMode = 'tool';
       } else {
         state.subMode = 'none';
       }
       refreshStatusHeader();
       renderFrame(simTime);
     }
-    if (h === 4) satTxt4.textContent = label;
+    if (h === 4) satTxt4.textContent = combinedLabel;
   }
 
   function setSubEstado(paso, titulo, desc) {
@@ -1712,80 +1846,64 @@
     state.paused = !state.paused;
     btnAnim.classList.toggle('is-on', !state.paused);
     btnAnim.textContent = state.paused ? 'Pausa' : 'Anim';
-    if (!state.paused) renderFrame(simTime);
+    if (state.paused) {
+      stopAnimLoop();
+    } else {
+      renderFrame(simTime);
+      startAnimLoop();
+    }
   });
 
   /* =========================================================
-     MODO EVALUADOR / SIMULADOR
+     PUENTE PARA MODO EVALUADOR / DEMO PORTAFOLIO (demo_portafolio.js)
      ========================================================= */
-  function clearDemoTimers() {
-    state.demoTimers.forEach((id) => clearTimeout(id));
-    state.demoTimers = [];
-  }
-
-  function runSimAction(code) {
-    if (code === '1') {
-      setEstado(1);
-      actualizarSatelite(1, 1, 'Umbral SNR', '14.2 dB · Esperando "Jinx"');
-      addLog('INFO', 'Centinela en escucha pasiva (wake word: "Jinx").');
-    } else if (code === '2') {
-      setEstado(2);
-      actualizarSatelite(2, 1, 'Whisper small (es)', 'Capturando voz...');
-      addLog('INFO', 'Wake word detectado! Iniciando captura STT...');
-    } else if (code === '3') {
-      state.subMode = 'none';
-      setEstado(3);
-      actualizarSatelite(3, 1, 'Contexto RAM', '6 mensajes en historial');
-      addLog('INFO', 'Consultando Ollama (qwen2.5:7b)...');
-    } else if (code === '3rag') {
-      setEstado(3);
-      actualizarSatelite(3, 2, 'RAG FAISS Obsidian', 'Buscando 4 fragmentos en notas.md');
-      addLog('INFO', 'RAG: 4 fragmentos recuperados de bóveda Obsidian.');
-    } else if (code === '3tool') {
-      setEstado(3);
-      actualizarSatelite(3, 2, 'Tool ejecutándose', 'clima_local(ciudad="Zaun")');
-      addLog('INFO', 'Tool call: clima_local(ciudad="Zaun")');
-    } else if (code === '4') {
-      setEstado(4);
-      actualizarSatelite(4, 1, 'Voz Neural (Pygame)', 'Reproduciendo es-MX-DaliaNeural...');
-      setTiempos({ stt: '0.42s', llm: '1.18s', tts: '0.35s', vel: '46.4 tok/s', ttfa: '0.68s' });
-      setRespuesta('¡Listo! Revisé tus notas de Obsidian: la nueva interfaz 16-bit corre fluida en pywebview sin tocar tu VRAM.', '0.68s');
-      addLog('INFO', 'TTS sintetizado (TTFA 0.68s, VEL 46.4 tok/s).');
-    } else if (code === '5') {
-      setEstado(5);
-      setTiempos({ stt: '0.42s', llm: '1.18s', tts: '0.89s', vel: '46.4 tok/s', ttfa: '0.68s' });
-      setRespuesta('¡Listo! Revisé tus notas de Obsidian: la nueva interfaz 16-bit corre fluida en pywebview sin tocar tu VRAM.', '0.68s');
-      addLog('INFO', 'Pipeline completado. Esperando activación.');
-    } else if (code === 'flush') {
-      triggerFlush();
-    } else if (code === 'error') {
-      addLog('ERROR', 'Fallo simulado de conexión con servidor Ollama local.');
-    }
-  }
-
-  document.querySelectorAll('[data-sim]').forEach((btn) => {
-    btn.addEventListener('click', () => { clearDemoTimers(); runSimAction(btn.dataset.sim); });
-  });
-
-  btnDemoPipeline.addEventListener('click', () => {
-    clearDemoTimers();
-    addLog('INFO', '--- Demo Pipeline completo (~11s) ---');
-    runSimAction('1');
-    state.demoTimers.push(setTimeout(() => runSimAction('2'), 1200));
-    state.demoTimers.push(setTimeout(() => runSimAction('3rag'), 3100));
-    state.demoTimers.push(setTimeout(() => runSimAction('3tool'), 5200));
-    state.demoTimers.push(setTimeout(() => runSimAction('4'), 7000));
-    state.demoTimers.push(setTimeout(() => runSimAction('5'), 9800));
-  });
+  window.__jinxDemoBridge = {
+    state,
+    jinxUI,
+    dom: {
+      liveStatus,
+      statusText,
+      stepNodes,
+      dialogueSpeaker,
+      dialogueLatency,
+      dialogueText,
+      telemetryDrawer,
+      btnTelemetry,
+      logsDrawer,
+      logsBody,
+      btnLogs,
+      mStt,
+      mLlm,
+      mTts,
+      mVel,
+      mTtfa,
+      satTxt1,
+      satTxt2,
+      satTxt3,
+      satTxt4,
+      btnDemoPipeline,
+      btnDemoPortfolio,
+    },
+    getSimTime: () => simTime,
+    setSimTime: (v) => { simTime = v; },
+    renderFrame,
+    setupCanvasDpr,
+    startAnimLoop,
+    stopAnimLoop,
+    triggerFlush,
+  };
 
   /* =========================================================
      CICLO DE VIDA Y ARRANQUE
      ========================================================= */
   document.addEventListener('visibilitychange', () => {
     state.pageHidden = document.hidden;
-    if (!state.pageHidden) {
+    if (state.pageHidden) {
+      stopAnimLoop();
+    } else {
       lastTs = 0;
       renderFrame(simTime);
+      startAnimLoop();
     }
   });
 
@@ -1804,9 +1922,14 @@
   setupCanvasDpr();
   configurar(state.config);
   addLog('INFO', 'Mini-widget Jinx (Apple Light Gallery + 16-bit) iniciado.');
-  setEstado(1);
-  requestAnimationFrame(tick);
+
+  const urlParams = new URLSearchParams(window.location.search);
+  if (urlParams.get('demo') !== 'portfolio') {
+    setEstado(1);
+    startAnimLoop();
+  }
 })();
 </script>
+<script src="demo_portafolio.js"></script>
 </body>
 </html>

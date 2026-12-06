@@ -2,26 +2,42 @@ import logging
 import os
 import re
 from datetime import datetime
-from jinxas.config import RUTA_VAULT, TITULO_NOTA_MAX
+from jinxas import config
 from jinxas.memoria_rag import agregar_nota_al_indice
 from jinxas.registro import herramienta
+
+# Compatibilidad con pruebas que parchean memoria.RUTA_VAULT directamente
+_RUTA_VAULT_INICIAL = config.RUTA_VAULT
+RUTA_VAULT = _RUTA_VAULT_INICIAL
+TITULO_NOTA_MAX = config.TITULO_NOTA_MAX
+
+
+def _obtener_ruta_vault() -> str:
+    if RUTA_VAULT != _RUTA_VAULT_INICIAL:
+        return RUTA_VAULT
+    return config.RUTA_VAULT
+
 
 # Nombres reservados de Windows (case-insensitive)
 _RESERVADOS = {
     "con", "prn", "aux", "nul",
-    *(f"com{i}" for i in range(1, 10)),
-    *(f"lpt{i}" for i in range(1, 10)),
+    *(f"com{i}" for i in range(0, 10)),
+    *(f"lpt{i}" for i in range(0, 10)),
 }
 
 
 def _normalizar_nombre_archivo(titulo: str) -> str:
     """
     Convierte un título a un nombre de archivo .md válido y seguro en Windows.
-    Elimina caracteres prohibidos (incluidos los de control), colapsa espacios,
-    trunca al máximo configurado y evita nombres reservados del sistema.
+    Elimina caracteres prohibidos (incluidos los de control), evita dotfiles
+    ocultos, colapsa espacios, trunca al máximo configurado y evita nombres
+    reservados del sistema.
     """
-    base = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", titulo).strip().rstrip(". ")
-    base = re.sub(r"\s+", " ", base)[:TITULO_NOTA_MAX].rstrip(". ")
+    max_len = getattr(config, "TITULO_NOTA_MAX", TITULO_NOTA_MAX)
+    base = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "", titulo).strip().strip(". ")
+    base = re.sub(r"\s+", " ", base)[:max_len].strip(". ")
+    if base.lower() == "md":
+        base = ""
     if not base or base.split(".")[0].strip().lower() in _RESERVADOS:
         base = f"nota {base or 'sin titulo'}"
     return base if base.lower().endswith(".md") else base + ".md"
@@ -29,13 +45,17 @@ def _normalizar_nombre_archivo(titulo: str) -> str:
 
 def _ruta_segura(nombre: str) -> str:
     """
-    Resuelve la ruta completa de *nombre* dentro de RUTA_VAULT y verifica
-    que no escape de la bóveda (protección contra path traversal).
+    Resuelve la ruta completa de *nombre* dentro de la bóveda y verifica
+    que no escape de ella (protección contra path traversal).
     Lanza ValueError si la ruta resuelta queda fuera de la bóveda.
     """
-    raiz = os.path.realpath(RUTA_VAULT)
+    raiz = os.path.realpath(_obtener_ruta_vault())
     ruta = os.path.realpath(os.path.join(raiz, nombre))
-    if os.path.commonpath([raiz, ruta]) != raiz:
+    try:
+        dentro = os.path.commonpath([raiz, ruta]) == raiz
+    except ValueError:
+        dentro = False
+    if not dentro:
         raise ValueError("Ruta fuera de la bóveda")
     return ruta
 
@@ -56,7 +76,7 @@ def guardar_nota(titulo: str, contenido: str) -> str:
     if not titulo or not titulo.strip():
         return "No se proporcionó un título para la nota."
 
-    os.makedirs(RUTA_VAULT, exist_ok=True)
+    ruta_vault = _obtener_ruta_vault()
     nombre_archivo = _normalizar_nombre_archivo(titulo)
     try:
         ruta_archivo = _ruta_segura(nombre_archivo)
@@ -66,6 +86,7 @@ def guardar_nota(titulo: str, contenido: str) -> str:
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     try:
+        os.makedirs(ruta_vault, exist_ok=True)
         if os.path.exists(ruta_archivo):
             # Añadir al final del archivo existente
             with open(ruta_archivo, "a", encoding="utf-8") as f:
@@ -92,6 +113,53 @@ def guardar_nota(titulo: str, contenido: str) -> str:
         logging.error("Error al guardar la nota '%s': %s", titulo, e)
         return f"Error al guardar la nota '{titulo}': {e}"
 
+def _listar_archivos_vault(ruta_vault: str) -> list[tuple[str, str]]:
+    """Lista archivos .md no ocultos dentro de la bóveda excluyendo symlinks externos."""
+    raiz_real = os.path.realpath(ruta_vault)
+    archivos_md: list[tuple[str, str]] = []
+    for raiz, dirs, archivos in os.walk(ruta_vault):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for archivo in archivos:
+            if not (archivo.lower().endswith(".md") and not archivo.startswith(".")):
+                continue
+            ruta_cand = os.path.join(raiz, archivo)
+            ruta_real = os.path.realpath(ruta_cand)
+            try:
+                if os.path.commonpath([raiz_real, ruta_real]) != raiz_real:
+                    logging.warning("Enlace simbólico fuera de la bóveda ignorado: %s", ruta_cand)
+                    continue
+            except ValueError:
+                continue
+            archivos_md.append((raiz, archivo))
+    return archivos_md
+
+
+def _extraer_coincidencia_nota(ruta_archivo: str, titulo_archivo: str, clave: str) -> tuple[bool, str] | None:
+    """Evalúa si una nota coincide por título o contenido y formatea su resumen."""
+    with open(ruta_archivo, encoding="utf-8", errors="ignore") as f:
+        contenido = f.read()
+
+    coincidencia_titulo = clave in titulo_archivo.lower()
+    coincidencia_contenido = clave in contenido.lower()
+    if not (coincidencia_titulo or coincidencia_contenido):
+        return None
+
+    extracto_partes = []
+    for linea in contenido.splitlines():
+        if clave in linea.lower() and linea.strip():
+            parte = linea.strip()
+            if len(parte) > 200:
+                parte = parte[:197] + "..."
+            extracto_partes.append(f"  → {parte}")
+        if len(extracto_partes) >= 3:
+            break
+
+    resumen = f"📄 **{titulo_archivo}**"
+    if extracto_partes:
+        resumen += "\n" + "\n".join(extracto_partes)
+    return coincidencia_titulo, resumen
+
+
 @herramienta(
     "Busca una palabra literal en títulos y contenido de las notas. Para preguntas conceptuales usa consultar_boveda.",
     parametros={
@@ -105,23 +173,17 @@ def buscar_nota(palabra_clave: str) -> str:
     """
     Busca coincidencias de una palabra clave en los títulos y contenidos
     de todos los archivos .md dentro de RUTA_VAULT (recorrido recursivo).
-    Retorna un resumen del contenido encontrado o un aviso si no hay registros.
     """
     if not palabra_clave or not palabra_clave.strip():
         return "No se proporcionó una palabra clave para buscar."
 
-    if not os.path.isdir(RUTA_VAULT):
+    ruta_vault = _obtener_ruta_vault()
+    if not os.path.isdir(ruta_vault):
         return "La bóveda está vacía. No hay notas guardadas aún."
 
     clave = palabra_clave.strip().lower()
-
-    archivos_md = []
     try:
-        for raiz, dirs, archivos in os.walk(RUTA_VAULT):
-            dirs[:] = [d for d in dirs if not d.startswith('.')]
-            for archivo in archivos:
-                if archivo.lower().endswith('.md') and not archivo.startswith('.'):
-                    archivos_md.append((raiz, archivo))
+        archivos_md = _listar_archivos_vault(ruta_vault)
     except Exception as e:
         logging.error("Error al acceder a la bóveda: %s", e)
         return f"Error al acceder a la bóveda: {e}"
@@ -129,56 +191,26 @@ def buscar_nota(palabra_clave: str) -> str:
     if not archivos_md:
         return "La bóveda está vacía. No hay notas guardadas aún."
 
-    # Prioridad: coincidencias en el título primero, luego solo en contenido
-    hits_titulo = []     # (titulo, extracto)
-    hits_contenido = []  # (titulo, extracto)
-
+    hits_titulo: list[str] = []
+    hits_contenido: list[str] = []
     for raiz, archivo in archivos_md:
         titulo_archivo = os.path.splitext(archivo)[0]
         ruta_archivo = os.path.join(raiz, archivo)
-
         try:
-            with open(ruta_archivo, "r", encoding="utf-8", errors="ignore") as f:
-                contenido = f.read()
-
-            coincidencia_titulo = clave in titulo_archivo.lower()
-            coincidencia_contenido = clave in contenido.lower()
-
-            if not (coincidencia_titulo or coincidencia_contenido):
-                continue
-
-            # Extraer fragmento relevante (máx. ~200 caracteres)
-            extracto_partes = []
-            for linea in contenido.splitlines():
-                if clave in linea.lower() and linea.strip():
-                    parte = linea.strip()
-                    if len(parte) > 200:
-                        parte = parte[:197] + "..."
-                    extracto_partes.append(f"  → {parte}")
-                if len(extracto_partes) >= 3:
-                    break
-
-            resumen = f"📄 **{titulo_archivo}**"
-            if extracto_partes:
-                resumen += "\n" + "\n".join(extracto_partes)
-
-            if coincidencia_titulo:
-                hits_titulo.append(resumen)
-            else:
-                hits_contenido.append(resumen)
-
+            coincidencia = _extraer_coincidencia_nota(ruta_archivo, titulo_archivo, clave)
         except Exception as e:
             logging.error("Error al leer la nota '%s': %s", archivo, e)
             continue
+        if coincidencia is None:
+            continue
+        en_titulo, resumen = coincidencia
+        (hits_titulo if en_titulo else hits_contenido).append(resumen)
 
-    # Combinar priorizando título, limitar a 5
     resultados = (hits_titulo + hits_contenido)[:5]
-
     if resultados:
         encabezado = f"Se encontraron {len(resultados)} nota(s) con '{palabra_clave}':\n\n"
         return encabezado + "\n\n".join(resultados)
-    else:
-        return f"No se encontraron notas sobre '{palabra_clave}' en la bóveda."
+    return f"No se encontraron notas sobre '{palabra_clave}' en la bóveda."
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s - %(message)s")

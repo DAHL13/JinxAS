@@ -23,7 +23,7 @@ def test_guardar_manifiesto_falla_mantiene_busqueda_semantica(env_rag):
 
     _crear_nota(vault, "nota_valiosa.md", "# Conocimiento Clave\nEste es un dato fundamental para el asistente.")
 
-    with patch.object(rag, "_guardar_manifiesto", side_effect=IOError("Permiso denegado al escribir manifiesto")):
+    with patch.object(rag, "_guardar_manifiesto", side_effect=OSError("Permiso denegado al escribir manifiesto")):
         chunks = rag.construir_indice()
         assert chunks >= 1
         assert rag._indice is not None

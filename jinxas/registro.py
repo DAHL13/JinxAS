@@ -13,7 +13,7 @@ Formato de cada entrada en REGISTRO:
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 REGISTRO: dict[str, dict] = {}
 

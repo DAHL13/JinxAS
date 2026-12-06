@@ -115,7 +115,7 @@ def test_n01_ejecutar_turno_streaming_tolera_eval_duration_none():
 def test_n02_pyproject_declara_version_y_dependencias():
     pyproject = tomllib.loads((_RAIZ / "pyproject.toml").read_text(encoding="utf-8"))
     proyecto = pyproject["project"]
-    assert proyecto["version"] == jinxas.__version__ == "0.5.4"
+    assert proyecto["version"] == jinxas.__version__ == "0.5.5"
 
     deps = {d.split(">=")[0].split("==")[0].strip().lower() for d in proyecto["dependencies"]}
     req_in = {
@@ -301,13 +301,13 @@ def test_n09_verificar_ollama_casos():
     with patch("jinxas.__main__.ollama.list", return_value={"models": [{"model": config.MODELO_LLM}]}):
         main_module.verificar_ollama()
 
-    with patch("jinxas.__main__.ollama.list", return_value={"models": [{"model": "otro:1b"}]}):
-        with pytest.raises(RuntimeError, match="Falta el modelo"):
-            main_module.verificar_ollama()
+    with patch("jinxas.__main__.ollama.list", return_value={"models": [{"model": "otro:1b"}]}), \
+         pytest.raises(RuntimeError, match="Falta el modelo"):
+        main_module.verificar_ollama()
 
-    with patch("jinxas.__main__.ollama.list", side_effect=ConnectionError("sin conexión")):
-        with pytest.raises(RuntimeError, match="Ollama no responde"):
-            main_module.verificar_ollama()
+    with patch("jinxas.__main__.ollama.list", side_effect=ConnectionError("sin conexión")), \
+         pytest.raises(RuntimeError, match="Ollama no responde"):
+        main_module.verificar_ollama()
 
 
 def test_n09_bucle_voz_secundario_streaming_atajo_y_salida(monkeypatch):
@@ -462,8 +462,13 @@ def test_n11_extraer_frases_respeta_abreviaturas_y_listas():
 def test_n11_streaming_emite_beep_solo_una_vez():
     beeps = []
     fake_winsound = MagicMock(MessageBeep=lambda: beeps.append(1))
+
+    def _cerrar_coro(coro, *args, **kwargs):
+        if hasattr(coro, "close"):
+            coro.close()
+
     with patch("jinxas.voz.asyncio.run", side_effect=RuntimeError("sin red")), \
-         patch("jinxas.voz.asyncio.wait_for"), \
+         patch("jinxas.voz.asyncio.wait_for", new=_cerrar_coro), \
          patch("jinxas.voz.os.remove"), \
          patch.dict(sys.modules, {"winsound": fake_winsound}):
         voz.reproducir_frases_streaming(["Uno.", "Dos.", "Tres."])
